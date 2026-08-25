@@ -77,7 +77,7 @@ def requests_transport(timeout: float = 20.0) -> Transport:
     use of this package -- tests, replay, analysis -- needs no HTTP stack."""
 
     def _send(url: str, headers: dict[str, str] | None, body: dict | None) -> HttpResponse:
-        import requests
+        import requests  # noqa: PLC0415 -- lazy so offline use needs no HTTP stack
 
         if body is None:
             response = requests.get(url, headers=headers, timeout=timeout)
@@ -100,6 +100,7 @@ class BaseClient:
         transport: Transport | None = None,
         rate_limiter: RateLimiter | None = None,
         headers: dict[str, str] | None = None,
+        *,
         max_retries: int = 4,
         backoff_base: float = 1.5,
         sleep: Callable[[float], None] = time.sleep,

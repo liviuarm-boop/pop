@@ -18,8 +18,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from solmeme.config import AccountConfig, CostConfig  # noqa: E402
-from solmeme.search.archetypes import screen_all  # noqa: E402
+from solmeme.config import AccountConfig, CostConfig
+from solmeme.search.archetypes import screen_all
 
 
 def main() -> int:
@@ -89,7 +89,10 @@ def main() -> int:
             a = v.archetype
             print(f"\n{'-' * 96}\n{a.name.upper()}  [{v.status}]")
             print(f"  thesis      : {a.thesis}")
-            print(f"  execution   : {a.execution} on {a.venue}, pool ~${a.typical_liquidity_usd:,.0f}")
+            print(
+                f"  execution   : {a.execution} on {a.venue}, "
+                f"pool ~${a.typical_liquidity_usd:,.0f}"
+            )
             print(f"  cost floor  : {v.breakedge_bps:.0f} bps per round trip")
             if a.hard_blocker:
                 print(f"  BLOCKED     : {a.hard_blocker}")
@@ -114,7 +117,9 @@ def main() -> int:
         v for v in testable + marginal if not v.is_blocked and v.is_answerable(args.horizon_days)
     ]
     unanswerable = [
-        v for v in testable + marginal if not v.is_blocked and not v.is_answerable(args.horizon_days)
+        v
+        for v in testable + marginal
+        if not v.is_blocked and not v.is_answerable(args.horizon_days)
     ]
 
     if candidates:

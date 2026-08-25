@@ -115,7 +115,7 @@ class HeliusClient(BaseClient):
             mint=mint,
             mint_authority=mint_authority or None,
             freeze_authority=freeze_authority or None,
-            is_mutable=bool((asset.get("mutable") if "mutable" in asset else True)),
+            is_mutable=bool(asset.get("mutable") if "mutable" in asset else True),
         )
 
     def holders(self, mint: str, max_pages: int = 20) -> HolderDistribution:

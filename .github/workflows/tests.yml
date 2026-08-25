@@ -1,0 +1,43 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install ruff
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Test
+        run: python -m pytest -q
+
+      - name: Reports still run
+        # The three scripts are the deliverable, not just the library. A change
+        # that keeps every unit test green while breaking a report is exactly
+        # the failure this step catches.
+        run: |
+          python scripts/cost_report.py > /dev/null
+          python scripts/strategy_screen.py --verbose > /dev/null
+          python scripts/search_demo.py --trades-per-cell 200 > /dev/null

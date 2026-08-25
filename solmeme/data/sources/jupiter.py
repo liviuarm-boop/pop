@@ -112,7 +112,7 @@ class JupiterClient(BaseClient):
         deliver, so the measurement includes your own impact on both sides --
         the same definition `costs.amm.round_trip_drag` models.
         """
-        lamports_in = int(round(notional_sol * LAMPORTS_PER_SOL))
+        lamports_in = round(notional_sol * LAMPORTS_PER_SOL)
         if lamports_in <= 0:
             raise ValueError("notional_sol must be positive")
 
@@ -143,7 +143,7 @@ class JupiterClient(BaseClient):
         for size in sizes_sol:
             try:
                 out.append(self.measure_round_trip(mint, size, slippage_bps))
-            except (ValueError, Exception) as exc:  # noqa: BLE001
+            except (ValueError, Exception) as exc:
                 # A size with no route is a real answer -- record the boundary
                 # and keep going rather than aborting the ladder.
                 if "no route" not in str(exc).lower():

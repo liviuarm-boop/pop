@@ -53,7 +53,7 @@ class Pool:
     def k(self) -> float:
         return self.reserve_sol * self.reserve_token
 
-    def buy(self, sol_in: float) -> tuple[float, "Pool"]:
+    def buy(self, sol_in: float) -> tuple[float, Pool]:
         """Spend `sol_in` SOL, receive tokens. Returns (tokens_out, new pool)."""
         if sol_in <= 0:
             raise ValueError("sol_in must be positive")
@@ -66,7 +66,7 @@ class Pool:
         )
         return tokens_out, new_pool
 
-    def sell(self, tokens_in: float) -> tuple[float, "Pool"]:
+    def sell(self, tokens_in: float) -> tuple[float, Pool]:
         """Sell `tokens_in` tokens, receive SOL. Returns (sol_out, new pool)."""
         if tokens_in <= 0:
             raise ValueError("tokens_in must be positive")
@@ -86,7 +86,7 @@ class Pool:
         sol_price_usd: float,
         fee: float,
         token_price_usd: float = 0.0001,
-    ) -> "Pool":
+    ) -> Pool:
         """Build a balanced pool holding `pool_value_usd` of total value.
 
         A constant-product pool holds equal value on both sides, so each side

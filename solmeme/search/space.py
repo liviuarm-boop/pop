@@ -53,7 +53,7 @@ class ParamSpace:
         """Every combination, in a stable order."""
         names = self.names
         for combo in product(*(self.dims[n] for n in names)):
-            yield tuple(zip(names, combo))
+            yield tuple(zip(names, combo, strict=True))
 
     def to_dict(self, cell: Cell) -> dict[str, Any]:
         return dict(cell)
@@ -64,7 +64,7 @@ class ParamSpace:
 
     def from_index(self, index: tuple[int, ...]) -> Cell:
         return tuple(
-            (name, self.dims[name][i]) for name, i in zip(self.names, index)
+            (name, self.dims[name][i]) for name, i in zip(self.names, index, strict=True)
         )
 
     def neighbors(self, cell: Cell) -> list[Cell]:
@@ -85,7 +85,7 @@ class ParamSpace:
                     out.append(self.from_index(tuple(neighbor_idx)))
         return out
 
-    def subspace(self, **fixed: Any) -> "ParamSpace":
+    def subspace(self, **fixed: Any) -> ParamSpace:
         """Pin some dimensions to single values, for slicing a result map."""
         new_dims = dict(self.dims)
         for name, value in fixed.items():

@@ -84,7 +84,8 @@ class TestBreakEdge:
     def test_breakedge_is_u_shaped_in_size(self):
         """Fixed cost dominates at the bottom, impact at the top."""
         liq = 100_000.0
-        curve = [(s, compute_breakedge(s, liq).total_bps) for s in (2, 5, 20, 85, 400, 2_000, 10_000)]
+        sizes = (2, 5, 20, 85, 400, 2_000, 10_000)
+        curve = [(s, compute_breakedge(s, liq).total_bps) for s in sizes]
         values = [v for _, v in curve]
         trough = values.index(min(values))
         assert 0 < trough < len(values) - 1, "expected an interior minimum"

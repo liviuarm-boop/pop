@@ -146,8 +146,7 @@ ARCHETYPES: tuple[Archetype, ...] = (
         claimed_win_rate=(0.10, 0.20),
         trades_per_day=2.0,
         requires=(
-            "filters that genuinely lower the rug rate rather than just the "
-            "opportunity count",
+            "filters that genuinely lower the rug rate rather than the opportunity count",
             "the discipline to hold through drawdown for the tail outcome",
         ),
         failure_mode="Filters that everyone applies stop selecting; the "
@@ -180,10 +179,8 @@ ARCHETYPES: tuple[Archetype, ...] = (
         claimed_win_rate=(0.55, 0.70),
         trades_per_day=3.0,
         requires=(
-            "a borrow or short venue, which mostly does not exist for these "
-            "tokens",
-            "or an inventory position taken before the promotion, which is a "
-            "different strategy",
+            "a borrow or short venue, which mostly does not exist for these tokens",
+            "or an inventory position taken before the promotion, a different strategy",
         ),
         failure_mode="Being right about direction is worth nothing without an "
                      "instrument to express it in.",

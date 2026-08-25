@@ -33,11 +33,11 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from solmeme.config import AccountConfig, CostConfig  # noqa: E402
-from solmeme.costs.cost_model import compute_breakedge  # noqa: E402
-from solmeme.search.edge_map import build_edge_map  # noqa: E402
-from solmeme.search.space import ParamSpace  # noqa: E402
-from solmeme.search.statistics import minimum_trades_for_detection  # noqa: E402
+from solmeme.config import AccountConfig, CostConfig
+from solmeme.costs.cost_model import compute_breakedge
+from solmeme.search.edge_map import build_edge_map
+from solmeme.search.space import ParamSpace
+from solmeme.search.statistics import minimum_trades_for_detection
 
 
 def memecoin_returns(
@@ -97,6 +97,7 @@ def run_scenario(
     label: str,
     rug_rate_fn,
     space: ParamSpace,
+    *,
     breakedge_bps: float,
     trades_per_cell: int,
     seed: int,
@@ -170,16 +171,16 @@ def main() -> int:
         "SCENARIO A -- no edge exists (harness must find nothing)",
         rug_rate_no_edge,
         space,
-        floor.total_bps,
-        args.trades_per_cell,
+        breakedge_bps=floor.total_bps,
+        trades_per_cell=args.trades_per_cell,
         seed=101,
     )
     run_scenario(
         "SCENARIO B -- a real edge exists (harness must find it)",
         rug_rate_with_edge,
         space,
-        floor.total_bps,
-        args.trades_per_cell,
+        breakedge_bps=floor.total_bps,
+        trades_per_cell=args.trades_per_cell,
         seed=202,
     )
 

@@ -78,7 +78,10 @@ class CellResult:
             return False
         if self.is_stats.top_trade_share > max_top_trade_share:
             return False
-        if require_oos and not self.confirmed_out_of_sample:
+        # Deliberately not collapsed: each viability rule reads as its own
+        # guard, so one can be added, removed or traced without
+        # restructuring the others.
+        if require_oos and not self.confirmed_out_of_sample:  # noqa: SIM103
             return False
         return True
 
@@ -238,8 +241,7 @@ class EdgeMap:
     def summary(self) -> str:
         """Human-readable verdict-free report."""
         lines = [
-            f"searched {self.n_searched:,} cells | "
-            f"multiple-testing bar t > {self.t_threshold:.2f}"
+            f"searched {self.n_searched:,} cells | bar t > {self.t_threshold:.2f}"
         ]
         viable = self.viable()
         if not viable:
@@ -279,6 +281,7 @@ def build_edge_map(
     returns_by_cell: dict[Cell, np.ndarray],
     breakedge_by_cell: dict[Cell, float] | float,
     oos_returns_by_cell: dict[Cell, np.ndarray] | None = None,
+    *,
     safety_margin: float = 1.0,
     seed: int = 0,
 ) -> EdgeMap:

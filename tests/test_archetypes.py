@@ -9,8 +9,13 @@ from __future__ import annotations
 
 import pytest
 
-from solmeme.config import AccountConfig, CostConfig
-from solmeme.search.archetypes import ARCHETYPES, screen_all, screen_archetype
+from solmeme.config import EXECUTION_PROFILES, VENUES, AccountConfig, CostConfig
+from solmeme.search.archetypes import (
+    ARCHETYPES,
+    Archetype,
+    screen_all,
+    screen_archetype,
+)
 
 
 class TestArchetypeDefinitions:
@@ -30,8 +35,6 @@ class TestArchetypeDefinitions:
             assert a.avg_win_bps > 0 and a.avg_loss_bps > 0, a.name
 
     def test_venues_and_profiles_are_real(self):
-        from solmeme.config import EXECUTION_PROFILES, VENUES
-
         for a in ARCHETYPES:
             assert a.venue in VENUES, a.name
             assert a.execution in EXECUTION_PROFILES, a.name
@@ -115,8 +118,6 @@ class TestVerdictSemantics:
 
     def test_impossible_when_cost_exceeds_the_average_win(self):
         """Drive the floor above the win size and the verdict must flip."""
-        from solmeme.search.archetypes import Archetype
-
         hopeless = Archetype(
             name="hopeless", thesis="x" * 50, execution="sniper_aggressive",
             venue="pumpfun_curve", typical_liquidity_usd=2_000.0,

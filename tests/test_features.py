@@ -7,6 +7,7 @@ expensive because you act on it.
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -28,27 +29,29 @@ NOW = datetime(2026, 8, 25, 12, 0, tzinfo=timezone.utc)
 
 
 def make_snapshot(**overrides) -> TokenSnapshot:
-    defaults = dict(
-        mint="Mint111",
-        observed_at=NOW,
-        pool_created_at=NOW - timedelta(minutes=45),
-        price_usd=0.00004,
-        liquidity_usd=38_000.0,
-        market_cap_usd=420_000.0,
-        venue="raydium_ammv4",
-        holders=612,
-        top10_share=0.31,
-        dev_holding_share=0.02,
-        lp_burned=True,
-        lp_locked_until=None,
-        buys_5m=140,
-        sells_5m=95,
-        unique_buyers_5m=118,
-        volume_5m_usd=22_000.0,
-        bundled_buy_count=3,
-        sniper_share=0.06,
-        creator=CreatorHistory("Dev1", NOW, prior_launches=8, prior_rugs=3, prior_runners=2),
-    )
+    defaults: dict = {
+        "mint": "Mint111",
+        "observed_at": NOW,
+        "pool_created_at": NOW - timedelta(minutes=45),
+        "price_usd": 0.00004,
+        "liquidity_usd": 38_000.0,
+        "market_cap_usd": 420_000.0,
+        "venue": "raydium_ammv4",
+        "holders": 612,
+        "top10_share": 0.31,
+        "dev_holding_share": 0.02,
+        "lp_burned": True,
+        "lp_locked_until": None,
+        "buys_5m": 140,
+        "sells_5m": 95,
+        "unique_buyers_5m": 118,
+        "volume_5m_usd": 22_000.0,
+        "bundled_buy_count": 3,
+        "sniper_share": 0.06,
+        "creator": CreatorHistory(
+            "Dev1", NOW, prior_launches=8, prior_rugs=3, prior_runners=2
+        ),
+    }
     defaults.update(overrides)
     return TokenSnapshot(**defaults)
 
@@ -94,9 +97,9 @@ class TestLookahead:
 
     def test_naive_datetime_rejected(self):
         with pytest.raises(ValueError, match="timezone-aware"):
-            make_snapshot(observed_at=datetime(2026, 8, 25, 12, 0))
+            make_snapshot(observed_at=datetime(2026, 8, 25, 12, 0))  # noqa: DTZ001
         with pytest.raises(ValueError, match="timezone-aware"):
-            Observation(1.0, datetime(2026, 8, 25, 12, 0))
+            Observation(1.0, datetime(2026, 8, 25, 12, 0))  # noqa: DTZ001
 
 
 class TestSnapshotValidation:
@@ -161,7 +164,7 @@ class TestFeatures:
     def test_every_feature_is_finite_on_a_normal_snapshot(self):
         values = compute_features(make_snapshot())
         assert len(values) == len(REGISTRY)
-        assert all(v == v and abs(v) != float("inf") for v in values.values())
+        assert all(math.isfinite(v) for v in values.values())
 
     def test_every_feature_has_a_stated_mechanism(self):
         """A feature with no mechanism is a free parameter to overfit."""
@@ -187,7 +190,9 @@ class TestFeatures:
             market_cap_usd=0.0, holders=0,
         )
         values = compute_features(s)
-        assert all(abs(v) != float("inf") for k, v in values.items() if k != "breakedge_bps")
+        assert all(
+            math.isfinite(v) for k, v in values.items() if k != "breakedge_bps"
+        )
 
     def test_breakedge_feature_tracks_liquidity(self):
         thin = compute_features(make_snapshot(liquidity_usd=8_000.0))["breakedge_bps"]
@@ -210,4 +215,7 @@ class TestFeatures:
     def test_holders_per_minute_normalises_age(self):
         young = make_snapshot(holders=100, pool_created_at=NOW - timedelta(minutes=10))
         old = make_snapshot(holders=100, pool_created_at=NOW - timedelta(minutes=1000))
-        assert compute_features(young)["holders_per_minute"] > compute_features(old)["holders_per_minute"]
+        assert (
+            compute_features(young)["holders_per_minute"]
+            > compute_features(old)["holders_per_minute"]
+        )

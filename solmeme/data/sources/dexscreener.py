@@ -55,7 +55,7 @@ class Pair:
         return delta.total_seconds() / 60.0
 
     @classmethod
-    def from_api(cls, raw: dict[str, Any]) -> "Pair":
+    def from_api(cls, raw: dict[str, Any]) -> Pair:
         """Parse one pair, tolerating the fields DexScreener omits.
 
         Missing numeric fields are common on very new pairs and are mapped to

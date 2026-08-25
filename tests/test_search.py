@@ -152,7 +152,7 @@ class TestParamSpace:
         space = ParamSpace({"a": (1, 2, 3), "b": (1, 2, 3), "c": (1, 2)})
         cell = space.from_index((1, 1, 0))
         for neighbor in space.neighbors(cell):
-            diffs = sum(1 for x, y in zip(cell, neighbor) if x != y)
+            diffs = sum(1 for x, y in zip(cell, neighbor, strict=True) if x != y)
             assert diffs == 1
 
     def test_neighbourhood_is_symmetric(self):
