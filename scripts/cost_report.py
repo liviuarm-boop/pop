@@ -22,18 +22,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from solmeme.config import (  # noqa: E402
+from solmeme.config import (
     DEFAULT_LIQUIDITY_TIERS_USD,
     EXECUTION_PROFILES,
     AccountConfig,
     CostConfig,
 )
-from solmeme.costs.cost_model import (  # noqa: E402
+from solmeme.costs.cost_model import (
     breakeven_win_rate,
     compute_breakedge,
     fixed_cost_sol_per_tx,
 )
-from solmeme.costs.floor_table import (  # noqa: E402
+from solmeme.costs.floor_table import (
     cheapest_configuration,
     optimal_size_by_liquidity,
 )
@@ -94,7 +94,7 @@ def section_optima(config: CostConfig) -> None:
         print(
             f"${opt.pool_liquidity_usd:>11,.0f}${opt.optimal_size_usd:>11,.2f}"
             f"{opt.breakedge_at_optimum_bps:>11.0f}b{opt.breakedge_at_min_size_bps:>9.0f}b"
-            f"{str(opt.reachable):>12}{penalty:>10}"
+            f"{opt.reachable!s:>12}{penalty:>10}"
         )
     print(
         "\n'penalty' is the extra hurdle you pay because the account cap forces you\n"

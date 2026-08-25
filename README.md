@@ -122,8 +122,33 @@ python scripts/cost_report.py --equity-usd 5000
 
 ## Stare
 
-Construit și testat: modelul de cost, mecanica AMM, tabelul de podea, optimizatorul
-de mărime. 48 de teste.
+**Construit și testat (169 de teste):** modelul de cost, mecanica AMM, tabelul de
+podea, optimizatorul de mărime, harnessul de căutare cu detecție de platou,
+stratul de features cu blocare de lookahead, clienții de date, ecranul de
+arhetipuri.
 
-Nu încă: ingestia de date on-chain, feature engineering, harnessul de căutare.
-Vezi `docs/ROADMAP.md`.
+**Nu încă:** colectarea populației istorice, motorul de backtest, gate-urile de
+validare. Vezi `docs/ROADMAP.md` — următorul pas și capcana de bias de
+supraviețuire care ar invalida totul dacă e ratată.
+
+**Nimic din acest repo nu a fost măsurat încă pe date reale de piață.** Cifrele
+de mai sus sunt fie aritmetică pe modelul de cost, fie demonstrații pe date
+sintetice cu răspuns cunoscut. Sunt etichetate ca atare peste tot, și rămân așa
+până când populația istorică e colectată.
+
+## Testare
+
+```bash
+python -m pytest -q          # 169 de teste
+```
+
+Cele care contează cel mai mult sunt adversariale:
+
+| test | ce blochează |
+|---|---|
+| `test_naive_model_understates_real_drag` | modelul de cost naiv (17x subestimare) |
+| `test_pure_noise_yields_no_viable_plateau` | descoperiri false din căutare |
+| `test_planted_edge_is_recovered_as_a_plateau` | harnessul care ratează edge real |
+| `test_isolated_spike_is_not_promoted` | overfit raportat ca descoperire |
+| `test_future_creator_history_rejected` | lookahead pe cel mai predictiv feature |
+| `test_blocked_status_overrides_good_arithmetic` | strategii imposibil de executat |

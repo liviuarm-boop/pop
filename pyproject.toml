@@ -23,3 +23,40 @@ include = ["solmeme*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+# Selected explicitly rather than relying on ruff's defaults, which widen
+# between releases. A lint set that changes under you turns a green CI red on
+# an unrelated commit.
+select = [
+    "E", "W",    # pycodestyle
+    "F",         # pyflakes
+    "I",         # import order
+    "UP",        # pyupgrade
+    "B",         # bugbear
+    "C4",        # comprehensions
+    "SIM",       # simplify
+    "DTZ",       # naive datetimes -- load-bearing here, see features/snapshot.py
+    "ISC",       # implicit string concatenation
+    "EXE",       # shebang/executable agreement
+    "RUF",
+    "PL",        # pylint subset
+]
+ignore = [
+    "PLR0913",   # research functions legitimately take many dials
+    "PLR2004",   # magic numbers are the point in a cost model
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Scripts add the repo root to sys.path before importing the package, so their
+# imports cannot come first.
+"scripts/*" = [
+    "E402",
+    # Report entry points are long by nature: they are a sequence of
+    # print sections, not branching logic.
+    "PLR0915",
+]

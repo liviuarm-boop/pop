@@ -143,7 +143,7 @@ class CostConfig:
     entry_legs: int = 1
     exit_legs: int = 1
 
-    def with_(self, **kwargs) -> "CostConfig":
+    def with_(self, **kwargs) -> CostConfig:
         """Return a copy with fields replaced -- for sweeping dials."""
         return replace(self, **kwargs)
 
