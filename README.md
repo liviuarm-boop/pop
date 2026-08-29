@@ -93,6 +93,57 @@ proprietate, ca să nu se strecoare înapoi.
 
 ---
 
+## Order flow pe perpetuals: indicator + bot
+
+Aceeași disciplină a podelei de cost, aplicată altei piețe. `pine/` conține un
+indicator de scalping pe order flow pentru TradingView, sintetizat din cele zece
+indicatoare publice cele mai folosite; `flowbot/` conține jumătatea de execuție.
+
+Diferența față de indicatoarele din care provine: toate zece sunt **afișaje**.
+Niciunul nu calculează un stop, o țintă, un raport risc/câștig, sau dacă mișcarea
+așteptată depășește măcar costul unui round-trip. Aici un semnal nu are voie să
+existe fără toate acestea.
+
+Trei lucruri pe care le adaugă:
+
+1. **Poartă de regim.** Absorbția se tranzacționează doar în echilibru,
+   continuarea doar în trend, iar sub podeaua de cost nu se tranzacționează
+   nimic. Exact o familie de setup-uri e armată la un moment dat — amestecarea
+   lor e motivul pentru care majoritatea acestor indicatoare dau banii înapoi.
+2. **Podea de cost măsurată, nu presupusă.** Indicatorul lucrează cu o estimare,
+   fiindcă Pine nu vede carnetul de ordine. Botul recalculează round-trip-ul pe
+   cartea reală, la mărimea reală a poziției, și respinge tranzacția dacă nu mai
+   rămâne nimic după costuri.
+3. **Numai date reale.** Proxy-ul `volume × (close−low) / (high−low)`, singura
+   sursă a șase din cele zece indicatoare, e date inventate: raportează o delta
+   pozitivă convingătoare pe o bară în care fiecare tranzacție a fost o vânzare.
+   Nu apare nicăieri în cod. Când nu există order flow real măsurabil, nu se
+   emite niciun semnal.
+
+Tabelul cu forme de payoff de mai sus se aplică și aici, doar cu alte numere:
+
+```bash
+python scripts/venue_report.py BTCUSDT --equity-usd 1000
+```
+
+Pe un perp lichid un round-trip costă ~9 bps (4,5 bps taker pe fiecare picior),
+nu ~200. Rata de câștig necesară doar ca să ieși pe zero:
+
+| formă | brut | după costuri |
+|---|---|---|
+| scalp strâns (+20 / −15 bps) | 42,9% | **68,8%** |
+| scalp (+40 / −20 bps) | 33,3% | 48,4% |
+| runner (+250 / −50 bps) | 16,7% | 19,7% |
+
+Aceeași concluzie ca pe Solana, cu praguri mult mai blânde: forma payoff-ului
+contează mai mult decât acuratețea, iar cu cât scalp-ul e mai strâns, cu atât
+mai mult din el mănâncă round-trip-ul. De asta indicatorul refuză să emită
+semnale când mișcarea așteptată nu trece de podea.
+
+Instalare, alerte și limitări: `pine/README.md`.
+
+---
+
 ## Structură
 
 ```
@@ -103,7 +154,22 @@ solmeme/
 │   ├── cost_model.py  BreakEdge itemizat: variabil vs fix
 │   └── floor_table.py grila de cost + optimizator de mărime
 scripts/
-└── cost_report.py     raportul de mai sus
+├── cost_report.py     raportul de mai sus
+├── venue_report.py    podeaua de cost live pe un perp
+└── build_pine.py      asamblează scripturile Pine din fragmente
+
+pine/
+├── src/               fragmente; core.pine e singura sursă a logicii
+└── dist/              scripturile generate, de copiat în TradingView
+
+flowbot/
+├── schema.py          contractul de alertă, validat strict
+├── venue.py           date publice live de la bursă (fără chei API)
+├── costs.py           BreakEdge pe perp, calculat pe cartea reală
+├── sizing.py          mărime din risc, plafonată de distanța până la lichidare
+├── gate.py            decizia: merită tranzacția, acum, pe venue-ul ăsta
+├── webhook.py         receptor de alerte: token, prospețime, idempotență
+└── executor.py        doar PaperExecutor — nu plasează niciun ordin
 ```
 
 ## Rulare
@@ -120,10 +186,22 @@ Toate pragurile se mișcă. Vezi ce se întâmplă cu un cont de $5.000:
 python scripts/cost_report.py --equity-usd 5000
 ```
 
+Partea de order flow:
+
+```bash
+python scripts/build_pine.py                   # generează pine/dist/*.pine
+python scripts/venue_report.py BTCUSDT         # podeaua de cost live (are nevoie de rețea)
+FLOWBOT_TOKEN=secret python -m flowbot.webhook # receptorul de alerte, pe hârtie
+```
+
+Testele care ating bursa reală sunt excluse implicit; `python -m pytest -m live`
+le rulează pe ele și doar pe ele.
+
 ## Stare
 
 Construit și testat: modelul de cost, mecanica AMM, tabelul de podea, optimizatorul
-de mărime. 48 de teste.
+de mărime, indicatorul de order flow și scaffold-ul botului. 185 de teste.
 
 Nu încă: ingestia de date on-chain, feature engineering, harnessul de căutare.
-Vezi `docs/ROADMAP.md`.
+Botul nu plasează ordine — `executor.py` are doar `PaperExecutor`, iar conectarea
+unui venue real e o schimbare separată și deliberată.

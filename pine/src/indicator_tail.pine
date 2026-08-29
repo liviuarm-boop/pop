@@ -1,0 +1,141 @@
+
+// ───────────────────────────────────────────────────────────────────────────
+//  WEBHOOK
+// ───────────────────────────────────────────────────────────────────────────
+i_token = input.string("", "Webhook shared token", group = GRP_RISK, confirm = true,
+     tooltip = "Pasted into every alert payload so the receiver can reject anything it " +
+               "did not issue. Pine cannot compute an HMAC, so this is a bearer token: it " +
+               "is only meaningful over HTTPS, and the receiver must ALSO enforce timestamp " +
+               "freshness and signal-id idempotency. Replay protection lives on the bot side.")
+
+// ───────────────────────────────────────────────────────────────────────────
+//  DISPLAY
+// ───────────────────────────────────────────────────────────────────────────
+i_showLevels = input.bool(true,  "Draw level book",       group = GRP_VIS)
+i_showVwap   = input.bool(true,  "Draw VWAP and bands",   group = GRP_VIS)
+i_showVa     = input.bool(true,  "Draw POC / value area", group = GRP_VIS)
+i_showDash   = input.bool(true,  "Show dashboard",        group = GRP_VIS)
+i_dashPos    = input.string("Top Right", "Dashboard position",
+     options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left", "Middle Right"],
+     group = GRP_VIS)
+
+color C_BULL = #26A69A
+color C_BEAR = #EF5350
+color C_POC  = #FFC107
+color C_MUTE = #78909C
+color C_BG   = color.new(#0B0F14, 10)
+color C_TXT  = #E3E8EF
+
+plot(i_showVwap ? vwapVal : na, "VWAP",      color = color.new(C_MUTE, 20), linewidth = 1)
+plot(i_showVwap ? vwapUp  : na, "VWAP +σ",   color = color.new(C_BEAR, 55), linewidth = 1)
+plot(i_showVwap ? vwapDn  : na, "VWAP -σ",   color = color.new(C_BULL, 55), linewidth = 1)
+plot(i_showVa   ? pocPrice : na, "POC",      color = C_POC, linewidth = 2, style = plot.style_linebr)
+plot(i_showVa   ? vahPrice : na, "VAH",      color = color.new(C_MUTE, 45), style = plot.style_linebr)
+plot(i_showVa   ? valPrice : na, "VAL",      color = color.new(C_MUTE, 45), style = plot.style_linebr)
+
+// Bar tint by delta strength — but only where the delta is real and two
+// sources agree. A grey bar means "not measurable", which is information.
+float tintStrength = clamp01(math.abs(deltaPct) / 0.6)
+color barTint = not (hasFlow and deltaReliable) ? color.new(C_MUTE, 55)
+     : barDelta > 0 ? color.new(C_BULL, int(75 - tintStrength * 45))
+     : color.new(C_BEAR, int(75 - tintStrength * 45))
+barcolor(barTint, title = "Delta tint")
+
+plotshape(longSignal,  "Long signal",  shape.triangleup,   location.belowbar,
+     color = C_BULL, size = size.small)
+plotshape(shortSignal, "Short signal", shape.triangledown, location.abovebar,
+     color = C_BEAR, size = size.small)
+
+// ── Level book ─────────────────────────────────────────────────────────────
+var array<line>  levelLines  = array.new<line>()
+var array<label> levelLabels = array.new<label>()
+
+if barstate.islast and i_showLevels
+    if array.size(levelLines) > 0
+        for i = 0 to array.size(levelLines) - 1
+            line.delete(array.get(levelLines, i))
+        array.clear(levelLines)
+    if array.size(levelLabels) > 0
+        for i = 0 to array.size(levelLabels) - 1
+            label.delete(array.get(levelLabels, i))
+        array.clear(levelLabels)
+    if array.size(levels) > 0
+        for i = 0 to array.size(levels) - 1
+            Level l = array.get(levels, i)
+            color lc = l.bull ? C_BULL : C_BEAR
+            // Opacity carries strength, so the eye ranks the book automatically.
+            int   op = int(math.max(10.0, 85.0 - clamp01(l.strength / 3.0) * 65.0))
+            // Decay normally retires a level long before this matters, but a
+            // decay of 1.0 is a permitted setting and an unbounded left edge is
+            // a drawing-limit error waiting to happen.
+            int   x1 = math.max(l.born, bar_index - 4000)
+            array.push(levelLines, line.new(x1, l.px, bar_index + 8, l.px,
+                 color = color.new(lc, op), width = 1, style = line.style_dotted))
+            array.push(levelLabels, label.new(bar_index + 8, l.px, "  " + l.kind,
+                 style = label.style_label_left, color = #00000000, textcolor = color.new(lc, op),
+                 size = size.tiny))
+
+// ── Dashboard ──────────────────────────────────────────────────────────────
+dashPosition(string s) =>
+    switch s
+        "Top Right"    => position.top_right
+        "Top Left"     => position.top_left
+        "Bottom Right" => position.bottom_right
+        "Bottom Left"  => position.bottom_left
+        =>                position.middle_right
+
+// Declared at top level: Pine has no nested or conditional function scope.
+dashRow(table t, int r, string k, string v, color vc) =>
+    table.cell(t, 0, r, "  " + k, text_color = #78909C, text_size = size.small,
+         text_halign = text.align_left,  bgcolor = C_BG)
+    table.cell(t, 1, r, v + "  ",  text_color = vc,     text_size = size.small,
+         text_halign = text.align_right, bgcolor = C_BG)
+
+var table dash = table.new(dashPosition(i_dashPos), 2, 9,
+     bgcolor = C_BG, border_color = color.new(C_MUTE, 70), border_width = 1,
+     frame_color = color.new(C_MUTE, 50), frame_width = 1)
+
+if i_showDash and barstate.islast
+    string tierTxt = dataTier == "A" ? "A · native footprint"
+         : dataTier == "B" ? "B · tick-rule intrabar" : "NO ORDER FLOW DATA"
+    color  tierCol = dataTier == "A" ? C_BULL : dataTier == "B" ? C_POC : C_BEAR
+
+    color regimeCol = regime == "trend_up" ? C_BULL : regime == "trend_down" ? C_BEAR
+         : regime == "balance" ? C_POC : C_MUTE
+
+    table.cell(dash, 0, 0, "  ORDER FLOW SCALPER", text_color = C_TXT, text_size = size.normal,
+         text_halign = text.align_left, bgcolor = C_BG)
+    table.cell(dash, 1, 0, str.tostring(printCount) + " prints  ", text_color = C_MUTE,
+         text_size = size.small, text_halign = text.align_right, bgcolor = C_BG)
+
+    dashRow(dash, 1, "Data",     tierTxt, tierCol)
+    dashRow(dash, 2, "Agreement", not useCmp ? "single source"
+         : deltaReliable ? "ok · gap " + str.tostring(deltaGap, "#.00")
+         : "DISAGREE · " + str.tostring(deltaGap, "#.00"),
+         not useCmp ? C_MUTE : deltaReliable ? C_BULL : C_BEAR)
+    dashRow(dash, 3, "Regime",   regime + " · vol pct " + str.tostring(volRank, "#"), regimeCol)
+    dashRow(dash, 4, "Delta",    str.tostring(deltaPct * 100.0, "#.0") + "%  z " + str.tostring(zDelta, "#.0"),
+         barDelta >= 0 ? C_BULL : C_BEAR)
+    dashRow(dash, 5, "Imbalance", str.tostring(buyImbCount) + "B / " + str.tostring(sellImbCount) + "S" +
+         (stackFound ? "  stack x" + str.tostring(stackLen) : ""),
+         stackFound ? (stackIsBuy ? C_BULL : C_BEAR) : C_MUTE)
+    dashRow(dash, 6, "Levels",   str.tostring(array.size(levels)) + " tracked", C_TXT)
+    dashRow(dash, 7, "Cost floor", str.tostring(expMoveBps, "#.0") + " vs " + str.tostring(costFloorBps, "#.0") + " bps",
+         expMoveBps >= costFloorBps ? C_BULL : C_BEAR)
+    dashRow(dash, 8, "Status", signalFires ? (isLong ? "LONG " : "SHORT ") + setup +
+         " · R:R " + str.tostring(rr, "#.0") : blockedBy,
+         signalFires ? (isLong ? C_BULL : C_BEAR) : C_MUTE)
+
+// ───────────────────────────────────────────────────────────────────────────
+//  ALERTS
+// ───────────────────────────────────────────────────────────────────────────
+//  freq_once_per_bar_close is not a preference. On any other frequency the
+//  signal can appear and vanish inside a forming bar, and the bot will have
+//  already acted on it.
+if signalFires
+    alert(payloadJson(i_token), alert.freq_once_per_bar_close)
+
+alertcondition(longSignal,  "Long signal",  "Order Flow Scalper: long setup with full trade plan")
+alertcondition(shortSignal, "Short signal", "Order Flow Scalper: short setup with full trade plan")
+alertcondition(dataTier == "NONE", "Order flow data lost",
+     "Order Flow Scalper: no real order flow data for this symbol — signals are disabled")

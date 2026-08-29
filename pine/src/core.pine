@@ -1,0 +1,829 @@
+// ═══════════════════════════════════════════════════════════════════════════
+//  ORDER FLOW SCALPER — SHARED CORE
+// ═══════════════════════════════════════════════════════════════════════════
+//  This file is a fragment, not a standalone script. `scripts/build_pine.py`
+//  concatenates it between a head (indicator() or strategy() declaration) and
+//  a tail (rendering + alerts, or order placement). Both distributed scripts
+//  therefore compute identical signals by construction — there is no second
+//  copy of this logic to drift out of sync.
+//
+//  DESIGN RULE, and the reason this exists at all: every published order flow
+//  indicator this was synthesised from is a *display*. None computes a stop, a
+//  target, an R:R, or whether the expected move even exceeds the round-trip
+//  cost. A signal here is not "the tape looks bullish" — it is a complete,
+//  costed trade plan that has already survived a regime gate and a cost floor,
+//  or it does not fire.
+//
+//  DATA RULE: real classified order flow only. The
+//  `volume*(close-low)/(high-low)` proxy that most published order flow
+//  scripts run on is invented data — it reports a confident positive delta on
+//  a bar where every single trade was a sell. It appears nowhere in this file.
+//  When real data is unavailable the script says so and fires nothing.
+// ═══════════════════════════════════════════════════════════════════════════
+
+// ───────────────────────────────────────────────────────────────────────────
+//  INPUTS
+// ───────────────────────────────────────────────────────────────────────────
+
+var string GRP_DATA   = "1 · Data Source"
+var string GRP_REGIME = "2 · Regime Gate"
+var string GRP_LEVEL  = "3 · Levels"
+var string GRP_TRIG   = "4 · Triggers"
+var string GRP_SCORE  = "5 · Scoring"
+var string GRP_RISK   = "6 · Trade Plan & Cost Floor"
+var string GRP_VIS    = "7 · Display"
+
+// ── Data ───────────────────────────────────────────────────────────────────
+i_ltfRes = input.string("1S", "Intrabar resolution", options = ["1S", "5S", "10S", "15S", "1"],
+     group = GRP_DATA,
+     tooltip = "Lower timeframe sampled for real intrabar prints. These are actual trades, " +
+               "classified by the tick rule. 1S needs a paid plan and gives the finest " +
+               "footprint; drop to 1 only if your plan cannot serve seconds data.")
+
+i_rows = input.int(24, "Footprint rows per bar", minval = 6, maxval = 80, group = GRP_DATA,
+     tooltip = "Price slices each chart bar is divided into for imbalance detection. " +
+               "More rows resolve finer imbalances but need more intrabar prints per row " +
+               "to stay statistically meaningful. 24 suits 1m crypto perps.")
+
+i_useNativeFp = input.bool(true, "Use native footprint delta when available", group = GRP_DATA,
+     tooltip = "request.footprint() returns TradingView's own exchange-classified delta " +
+               "(Premium/Ultimate). When present it overrides the tick-rule delta as the " +
+               "authoritative bar delta, and the tick-rule value becomes a cross-check.")
+
+i_useTaLib = input.bool(true, "Cross-check delta against TradingView ta library", group = GRP_DATA,
+     tooltip = "Independent second opinion from ta.requestUpAndDownVolume on 1-tick data, " +
+               "which compares trade price against bid/ask. When two real sources disagree " +
+               "beyond the tolerance below, the bar is marked unreliable and cannot signal.")
+
+i_deltaTol = input.float(0.35, "Delta disagreement tolerance", minval = 0.05, maxval = 1.0, step = 0.05,
+     group = GRP_DATA,
+     tooltip = "Maximum relative gap between two independent delta measurements before the " +
+               "bar is treated as unreliable. Disagreement means the intrabar sample was too " +
+               "thin to classify — exactly the bars you do not want to trade.")
+
+// ── Regime ─────────────────────────────────────────────────────────────────
+i_vwapLen = input.int(200, "VWAP anchor length (bars)", minval = 20, group = GRP_REGIME,
+     tooltip = "Perps trade 24/7, so a session-anchored VWAP resets arbitrarily. This uses a " +
+               "rolling anchor of N bars instead — continuous, and meaningful at any hour.")
+
+i_atrLen = input.int(14, "ATR length", minval = 5, group = GRP_REGIME)
+
+i_volRankLen = input.int(200, "Volatility ranking window", minval = 50, group = GRP_REGIME,
+     tooltip = "ATR% is ranked against its own history over this window. Ranking rather than " +
+               "thresholding is what lets one parameter set work across symbols.")
+
+i_deadPct = input.float(25.0, "Dead-regime volatility percentile", minval = 0.0, maxval = 60.0, step = 5.0,
+     group = GRP_REGIME,
+     tooltip = "Below this ATR percentile the market is too quiet to pay for a round trip. " +
+               "Nothing fires. This gate does not exist in any published order flow script " +
+               "and is the main reason they bleed in chop.")
+
+i_trendMult = input.float(0.6, "Trend qualification (VWAP σ)", minval = 0.1, step = 0.1, group = GRP_REGIME,
+     tooltip = "Distance from VWAP, in standard deviations, before the market counts as " +
+               "trending rather than balanced. Inside this band, only reversals are armed.")
+
+// ── Levels ─────────────────────────────────────────────────────────────────
+i_vapBuckets = input.int(240, "Volume-at-price map size", minval = 60, maxval = 480, group = GRP_LEVEL,
+     tooltip = "Maximum price buckets retained in the rolling volume profile. Older, thinner " +
+               "buckets are pruned first.")
+
+i_vapHalfLife = input.int(120, "Profile half-life (bars)", minval = 20, group = GRP_LEVEL,
+     tooltip = "Volume at price decays with this half-life, so the profile tracks where trade " +
+               "is happening now rather than where it happened this morning. A hard N-bar " +
+               "window would drop a major node the instant it aged out; decay fades it.")
+
+i_vaPct = input.float(70.0, "Value area %", minval = 50.0, maxval = 95.0, step = 5.0, group = GRP_LEVEL)
+
+i_imbRatio = input.float(3.0, "Diagonal imbalance ratio", minval = 1.5, maxval = 10.0, step = 0.1,
+     group = GRP_LEVEL,
+     tooltip = "A row is imbalanced when buy[i] >= ratio x sell[i-1] (and the mirror for " +
+               "sells). The diagonal comparison is the standard footprint definition: it " +
+               "asks whether aggressors lifted the offer harder than they hit the bid one " +
+               "tick below. 3.0 is the institutional convention.")
+
+i_stackMin = input.int(4, "Stacked imbalance minimum rows", minval = 2, maxval = 12, group = GRP_LEVEL,
+     tooltip = "Consecutive same-side imbalanced rows needed to register a zone. Stacked " +
+               "imbalance marks unfinished aggression and is the highest-quality level here.")
+
+i_maxLevels = input.int(24, "Maximum tracked levels", minval = 4, maxval = 60, group = GRP_LEVEL)
+
+i_levelDecay = input.float(0.985, "Level strength decay per bar", minval = 0.90, maxval = 1.0, step = 0.005,
+     group = GRP_LEVEL,
+     tooltip = "Untouched levels lose relevance. Below the prune floor they are dropped. " +
+               "Published scripts draw every level at equal weight forever, which is why " +
+               "their charts become unreadable after an hour.")
+
+i_pivotLen = input.int(8, "Pivot length (sweeps & divergence)", minval = 3, maxval = 30, group = GRP_LEVEL)
+
+// ── Triggers ───────────────────────────────────────────────────────────────
+i_armC1 = input.bool(true, "C1 · Stacked imbalance break (continuation)", group = GRP_TRIG)
+i_armC2 = input.bool(true, "C2 · Delta flip at level (continuation)",     group = GRP_TRIG)
+i_armC3 = input.bool(true, "C3 · Retest with flow confirmation (continuation)", group = GRP_TRIG)
+i_armR1 = input.bool(true, "R1 · Absorption at level (reversal)",         group = GRP_TRIG)
+i_armR2 = input.bool(true, "R2 · Stop-run reversal (reversal)",           group = GRP_TRIG)
+i_armR3 = input.bool(true, "R3 · CVD divergence at value edge (reversal)", group = GRP_TRIG)
+
+i_flipRun = input.int(4, "Delta run length before a flip counts", minval = 2, maxval = 20, group = GRP_TRIG,
+     tooltip = "A delta flip only means something after sustained one-sided pressure. " +
+               "Without this, every alternating bar is a 'flip'.")
+
+i_absVolZ = input.float(1.5, "Absorption volume z-score", minval = 0.5, step = 0.1, group = GRP_TRIG)
+i_absRange = input.float(0.6, "Absorption max range (xATR)", minval = 0.1, maxval = 1.5, step = 0.05,
+     group = GRP_TRIG,
+     tooltip = "Absorption is heavy volume that fails to move price: a passive participant " +
+               "is filling everything the aggressors throw. Big volume, small range.")
+
+i_nearAtr = input.float(0.5, "Level proximity (xATR)", minval = 0.1, maxval = 3.0, step = 0.1, group = GRP_TRIG,
+     tooltip = "How close price must be to a level for a location-gated trigger to arm.")
+
+i_cooldown = input.int(5, "Cooldown between signals (bars)", minval = 0, maxval = 100, group = GRP_TRIG)
+
+// ── Scoring ────────────────────────────────────────────────────────────────
+i_wDelta  = input.float(1.0, "Weight · delta strength",   minval = 0.0, step = 0.1, group = GRP_SCORE)
+i_wVol    = input.float(0.8, "Weight · volume surge",     minval = 0.0, step = 0.1, group = GRP_SCORE)
+i_wImb    = input.float(1.0, "Weight · imbalance count",  minval = 0.0, step = 0.1, group = GRP_SCORE)
+i_wLevel  = input.float(1.2, "Weight · level strength",   minval = 0.0, step = 0.1, group = GRP_SCORE)
+i_wRegime = input.float(1.0, "Weight · regime alignment", minval = 0.0, step = 0.1, group = GRP_SCORE)
+i_minScore = input.float(0.55, "Minimum score to fire", minval = 0.0, maxval = 1.0, step = 0.05,
+     group = GRP_SCORE,
+     tooltip = "Score is normalised to 0-1 and travels to the bot as `conf`, so position " +
+               "size can scale with conviction instead of every signal being equal.")
+
+// ── Trade plan ─────────────────────────────────────────────────────────────
+i_stopAtr = input.float(0.6, "Stop padding beyond structure (xATR)", minval = 0.1, step = 0.1, group = GRP_RISK,
+     tooltip = "The stop sits beyond the structure that invalidates the idea, plus this " +
+               "buffer. Never a fixed tick count — that is a different trade on every symbol.")
+
+i_minRR = input.float(1.5, "Minimum reward:risk", minval = 0.5, step = 0.1, group = GRP_RISK,
+     tooltip = "Signals whose nearest opposing level is too close to justify the stop are " +
+               "discarded rather than taken at bad odds.")
+
+i_tp2Mult = input.float(2.5, "Second target (xR)", minval = 1.0, step = 0.5, group = GRP_RISK)
+
+i_costBps = input.float(11.0, "Estimated round-trip cost (bps)", minval = 0.0, step = 0.5, group = GRP_RISK,
+     tooltip = "Taker fee both legs plus spread and slippage. Default ~11 bps reflects a " +
+               "major perp venue at 4.5 bps taker. This is an ESTIMATE — Pine cannot see the " +
+               "order book. The bot recomputes it from live depth and overrides this number; " +
+               "here it exists so the chart never shows a trade that cannot pay for itself.")
+
+i_minEdgeMult = input.float(2.0, "Required edge as multiple of cost", minval = 1.0, step = 0.5, group = GRP_RISK,
+     tooltip = "A target worth exactly the round trip is a coin flip you pay to take. " +
+               "Requiring 2x means the trade has to be worth doing, not merely non-negative.")
+
+i_riskPct = input.float(0.5, "Risk per trade (% of equity)", minval = 0.05, maxval = 5.0, step = 0.05,
+     group = GRP_RISK,
+     tooltip = "Sent to the bot as a hint. The bot sizes from this and its own live " +
+               "liquidation-distance check, which can only reduce it.")
+
+// ───────────────────────────────────────────────────────────────────────────
+//  DATA LAYER — real classified order flow, or nothing
+// ───────────────────────────────────────────────────────────────────────────
+//  Two independent real sources, ranked:
+//
+//    Tier A  request.footprint()  — TradingView's own exchange-classified
+//            delta. The authoritative bar delta when the plan serves it.
+//    Tier B  request.security_lower_tf() — actual intrabar prints, classified
+//            by the canonical tick rule. Always the source of per-row detail,
+//            because row-level imbalance needs a price ladder.
+//
+//  There is deliberately no third tier. If neither source returns data the
+//  script reports NO ORDER FLOW DATA and every trigger stays disarmed.
+
+// Called unconditionally at the top level: request.* must evaluate on every
+// bar, and this returns na rather than erroring when the plan cannot serve it.
+footprint fpNative = request.footprint(i_rows, int(i_vaPct))
+
+float fpDeltaNative = na
+if not na(fpNative)
+    fpDeltaNative := fpNative.delta()
+
+bool hasNativeFp = i_useNativeFp and not na(fpDeltaNative)
+
+// Real intrabar prints for the price ladder.
+[ltfO, ltfH, ltfL, ltfC, ltfV] = request.security_lower_tf(
+     syminfo.tickerid, i_ltfRes, [open, high, low, close, volume])
+
+// @function      Bucket real intrabar prints into a buy/sell price ladder.
+// @param intraO  Intrabar opens, from request.security_lower_tf.
+// @param intraH  Intrabar highs.
+// @param intraL  Intrabar lows.
+// @param intraC  Intrabar closes — the tick rule compares these in sequence.
+// @param intraV  Intrabar volumes.
+// @param barHi   Chart bar high, top of the ladder.
+// @param barLo   Chart bar low, bottom of the ladder.
+// @param nRows   Ladder resolution.
+// @returns       [rowsBuy, rowsSell, rowsTotal, barBuy, barSell]
+//
+//  The tick rule is the canonical way to classify a print without quote data:
+//  a print above the previous print is buyer-initiated, below is
+//  seller-initiated, equal splits. It is an inference, but it is an inference
+//  about *real trades that happened at real prices* — categorically different
+//  from splitting a bar's volume by where its close landed in its range.
+classifyLadder(array<float> intraO, array<float> intraH, array<float> intraL,
+               array<float> intraC, array<float> intraV,
+               float barHi, float barLo, int nRows) =>
+    rowsBuy  = array.new<float>(nRows, 0.0)
+    rowsSell = array.new<float>(nRows, 0.0)
+    rowsTot  = array.new<float>(nRows, 0.0)
+    float barBuy  = 0.0
+    float barSell = 0.0
+    float prevC   = na
+
+    int cnt = na(intraC) ? 0 : array.size(intraC)
+    if cnt > 0 and barHi > barLo
+        float rowH = (barHi - barLo) / nRows
+        for i = 0 to cnt - 1
+            float ic = array.get(intraC, i)
+            float iv = array.get(intraV, i)
+            if not na(iv) and iv > 0 and not na(ic)
+                float buyAdd  = 0.0
+                float sellAdd = 0.0
+                if not na(prevC)
+                    if ic > prevC
+                        buyAdd := iv
+                    else if ic < prevC
+                        sellAdd := iv
+                    else
+                        buyAdd  := iv * 0.5
+                        sellAdd := iv * 0.5
+                else
+                    // First print of the bar has no predecessor inside the bar,
+                    // so fall back to that print's own direction.
+                    float io = array.get(intraO, i)
+                    if ic > io
+                        buyAdd := iv
+                    else if ic < io
+                        sellAdd := iv
+                    else
+                        buyAdd  := iv * 0.5
+                        sellAdd := iv * 0.5
+
+                // Place the print at its own mid, not the bar's close.
+                float ih = array.get(intraH, i)
+                float il = array.get(intraL, i)
+                float px = math.max(barLo, math.min(barHi, (ih + il) * 0.5))
+                int   idx = math.max(0, math.min(nRows - 1, int(math.floor((px - barLo) / rowH))))
+                array.set(rowsBuy,  idx, array.get(rowsBuy,  idx) + buyAdd)
+                array.set(rowsSell, idx, array.get(rowsSell, idx) + sellAdd)
+                array.set(rowsTot,  idx, array.get(rowsTot,  idx) + buyAdd + sellAdd)
+                barBuy  += buyAdd
+                barSell += sellAdd
+                prevC := ic
+    [rowsBuy, rowsSell, rowsTot, barBuy, barSell]
+
+[rowBuy, rowSell, rowTot, ladderBuy, ladderSell] =
+     classifyLadder(ltfO, ltfH, ltfL, ltfC, ltfV, high, low, i_rows)
+
+int  printCount = na(ltfC) ? 0 : array.size(ltfC)
+bool hasLadder  = printCount > 0 and (ladderBuy + ladderSell) > 0
+
+// Data provenance, carried all the way into the alert payload so the bot can
+// refuse anything it does not trust.
+string dataTier = hasLadder and hasNativeFp ? "A" : hasLadder ? "B" : "NONE"
+bool   hasFlow  = dataTier != "NONE"
+
+float ladderDelta = ladderBuy - ladderSell
+float barDelta    = hasNativeFp ? fpDeltaNative : ladderDelta
+float barVolume   = hasLadder ? ladderBuy + ladderSell : nz(volume)
+float deltaPct    = barVolume > 0 ? barDelta / barVolume : 0.0
+
+// ── Independent cross-check ────────────────────────────────────────────────
+//  A third real measurement, from the TradingView ta library on 1-tick data,
+//  which compares trade price against bid and ask where the feed provides it.
+//  Its job is not to be the answer — it is to catch bars where the intrabar
+//  sample was too thin for any classification to be trustworthy. Two honest
+//  measurements of the same bar disagreeing is itself the signal: do not trade
+//  this bar.
+[taUp, taDown, taDelta] = tvta.requestUpAndDownVolume("1T")
+
+float avgVol = nz(ta.sma(volume, 20), volume)
+bool  useCmp = i_useTaLib and not na(taDelta) and hasFlow
+
+float deltaGap = 0.0
+if useCmp
+    float refMag = math.max(math.max(math.abs(barDelta), math.abs(taDelta)), avgVol * 0.05)
+    deltaGap := refMag > 0 ? math.abs(barDelta - taDelta) / refMag : 0.0
+
+bool deltaReliable = not useCmp or deltaGap <= i_deltaTol
+
+// ── Derived flow metrics ───────────────────────────────────────────────────
+var float cvd = 0.0
+if hasFlow
+    cvd += barDelta
+
+float atr        = ta.atr(i_atrLen)
+float volSd      = ta.stdev(volume, 50)
+float zVol       = volSd > 0 ? (volume - avgVol) / volSd : 0.0
+float deltaSd    = ta.stdev(barDelta, 50)
+float zDelta     = deltaSd > 0 ? barDelta / deltaSd : 0.0
+float atrPct     = close > 0 ? atr / close : 0.0
+float volRank    = ta.percentrank(atrPct, i_volRankLen)
+
+// ───────────────────────────────────────────────────────────────────────────
+//  ROLLING VOLUME PROFILE — decaying volume at price
+// ───────────────────────────────────────────────────────────────────────────
+//  Published profile scripts rebuild the whole profile on the last bar. That
+//  is fine for a picture and useless for a bot: signals must be computable on
+//  every confirmed bar in history, or the backtest and the live path disagree.
+//
+//  This keeps an incremental map instead. Rather than decaying every bucket
+//  every bar (an O(buckets) loop forever), incoming volume is inflated by a
+//  running scale factor — mathematically identical to exponential decay, but
+//  O(1) per bar. The map is renormalised only when the factor grows large.
+
+var array<int>   vapId  = array.new<int>()
+var array<float> vapVol = array.new<float>()
+var float vapScale = 1.0
+var float bucketSize = na
+
+// Bucket width is derived from realised volatility, so one setting works on a
+// $0.00001 token and a $100k index alike. Fixed once ATR has stabilised.
+if na(bucketSize) and bar_index > i_atrLen * 3 and atr > 0
+    bucketSize := math.max(syminfo.mintick, atr / 10.0)
+
+float vapDecay = math.pow(0.5, 1.0 / i_vapHalfLife)
+
+if barstate.isconfirmed and hasFlow and not na(bucketSize) and bucketSize > 0
+    vapScale := vapScale / vapDecay
+
+    // Renormalise before the scale factor costs us float precision.
+    if vapScale > 1e9
+        int n = array.size(vapVol)
+        if n > 0
+            for i = 0 to n - 1
+                array.set(vapVol, i, array.get(vapVol, i) / vapScale)
+        vapScale := 1.0
+
+    float rowH = (high - low) / i_rows
+    if rowH > 0
+        for i = 0 to i_rows - 1
+            float rv = array.get(rowTot, i)
+            if rv > 0
+                float rowMid = low + (i + 0.5) * rowH
+                int   bid    = int(math.floor(rowMid / bucketSize))
+                int   pos    = array.indexof(vapId, bid)
+                if pos == -1
+                    array.push(vapId, bid)
+                    array.push(vapVol, rv * vapScale)
+                else
+                    array.set(vapVol, pos, array.get(vapVol, pos) + rv * vapScale)
+
+    // Prune the thinnest bucket once over capacity. Thin and old is exactly
+    // what decay has already marked as irrelevant.
+    while array.size(vapVol) > i_vapBuckets
+        float lowest = array.min(vapVol)
+        int   at     = array.indexof(vapVol, lowest)
+        if at == -1
+            break
+        array.remove(vapVol, at)
+        array.remove(vapId,  at)
+
+// ── Point of control and value area ────────────────────────────────────────
+//  Only POC/VAH/VAL are extracted, not every high-volume node. A profile
+//  produces dozens of local peaks and treating them all as levels is how these
+//  charts become unreadable; the control price and the edges of acceptance are
+//  the ones price actually reacts to.
+float pocPrice = na
+float vahPrice = na
+float valPrice = na
+
+if array.size(vapVol) > 0 and not na(bucketSize)
+    float peak   = array.max(vapVol)
+    int   peakAt = array.indexof(vapVol, peak)
+    if peakAt >= 0
+        int pocBid = array.get(vapId, peakAt)
+        pocPrice := (pocBid + 0.5) * bucketSize
+
+        float total  = array.sum(vapVol)
+        float target = total * (i_vaPct / 100.0)
+        float acc    = peak
+        int   up     = pocBid
+        int   dn     = pocBid
+        int   steps  = 0
+        while acc < target and steps < 120
+            steps += 1
+            int   upAt = array.indexof(vapId, up + 1)
+            int   dnAt = array.indexof(vapId, dn - 1)
+            float upV  = upAt >= 0 ? array.get(vapVol, upAt) : -1.0
+            float dnV  = dnAt >= 0 ? array.get(vapVol, dnAt) : -1.0
+            if upV < 0 and dnV < 0
+                break
+            if upV >= dnV
+                up  += 1
+                acc += math.max(upV, 0.0)
+            else
+                dn  -= 1
+                acc += math.max(dnV, 0.0)
+        vahPrice := (up + 1.0) * bucketSize
+        valPrice := dn * bucketSize
+
+// ───────────────────────────────────────────────────────────────────────────
+//  REGIME GATE — decides which family of setups may fire
+// ───────────────────────────────────────────────────────────────────────────
+//  Absorption fades taken inside a trend, and breakout continuations taken
+//  inside a range, are the two ways an order flow scalper gives money back.
+//  They are opposite trades, so exactly one family is ever armed.
+
+// Perps run 24/7; a session anchor would reset at an arbitrary hour. A rolling
+// anchor keeps VWAP meaningful at 03:00 UTC on a Sunday.
+bool vwapAnchor = bar_index % i_vwapLen == 0
+[vwapVal, vwapUp, vwapDn] = ta.vwap(hlc3, vwapAnchor, i_trendMult)
+float vwapSigma = math.max((vwapUp - vwapVal) / math.max(i_trendMult, 0.0001), syminfo.mintick)
+float vwapDist  = (close - vwapVal) / vwapSigma
+
+float cvdSlope = cvd - cvd[i_pivotLen]
+
+// The cost floor, expressed as the move the trade must be capable of making.
+float expMoveBps  = close > 0 ? atr / close * 10000.0 : 0.0
+float costFloorBps = i_costBps * i_minEdgeMult
+bool  volDead     = volRank < i_deadPct or expMoveBps < costFloorBps
+
+string regime = volDead ? "dead" :
+     vwapDist >=  i_trendMult and cvdSlope > 0 ? "trend_up" :
+     vwapDist <= -i_trendMult and cvdSlope < 0 ? "trend_down" : "balance"
+
+bool armLong  = regime == "trend_up"
+bool armShort = regime == "trend_down"
+bool armFade  = regime == "balance"
+
+// ───────────────────────────────────────────────────────────────────────────
+//  IMBALANCE & STACKED IMBALANCE
+// ───────────────────────────────────────────────────────────────────────────
+//  The diagonal comparison is the point. Comparing buys and sells on the same
+//  row tells you almost nothing — both sides of every trade print there. The
+//  question a footprint answers is whether aggressors lifted the offer at one
+//  price harder than they hit the bid one tick below, which is buy[i] against
+//  sell[i-1]. Consecutive rows failing that test in the same direction is
+//  stacked imbalance: aggression that ran out of liquidity, not absorption.
+
+array<int> imbFlags = array.new<int>(i_rows, 0)
+int buyImbCount  = 0
+int sellImbCount = 0
+
+if hasLadder
+    for i = 0 to i_rows - 1
+        float bv = array.get(rowBuy,  i)
+        float sv = array.get(rowSell, i)
+        if bv + sv > 0
+            float sBelow = i > 0 ? array.get(rowSell, i - 1) : 0.0
+            float bAbove = i < i_rows - 1 ? array.get(rowBuy, i + 1) : 0.0
+            bool isBuyImb  = sBelow > 0 ? bv >= i_imbRatio * sBelow : bv > 0 and sv == 0
+            bool isSellImb = bAbove > 0 ? sv >= i_imbRatio * bAbove : sv > 0 and bv == 0
+            if isBuyImb and (not isSellImb or bv >= sv)
+                array.set(imbFlags, i, 1)
+                buyImbCount += 1
+            else if isSellImb
+                array.set(imbFlags, i, -1)
+                sellImbCount += 1
+
+// Longest same-side run of imbalanced rows in this bar.
+bool  stackFound = false
+bool  stackIsBuy = false
+float stackTop   = na
+float stackBot   = na
+int   stackLen   = 0
+
+if hasLadder and (high - low) > 0
+    float rowH   = (high - low) / i_rows
+    int   runSig = 0
+    int   runLen = 0
+    int   runAt  = 0
+    for i = 0 to i_rows - 1
+        int f = array.get(imbFlags, i)
+        if f == runSig and f != 0
+            runLen += 1
+        else
+            if runSig != 0 and runLen >= i_stackMin and runLen > stackLen
+                stackFound := true
+                stackIsBuy := runSig == 1
+                stackBot   := low + runAt * rowH
+                stackTop   := low + (runAt + runLen) * rowH
+                stackLen   := runLen
+            runSig := f
+            runLen := f == 0 ? 0 : 1
+            runAt  := i
+    if runSig != 0 and runLen >= i_stackMin and runLen > stackLen
+        stackFound := true
+        stackIsBuy := runSig == 1
+        stackBot   := low + runAt * rowH
+        stackTop   := low + (runAt + runLen) * rowH
+        stackLen   := runLen
+
+// ───────────────────────────────────────────────────────────────────────────
+//  EVENTS — absorption and stop runs
+// ───────────────────────────────────────────────────────────────────────────
+
+// Absorption: heavy volume, one-sided aggression, and price does not move.
+// Somebody large is passively filling everything thrown at them. The tell is
+// that the delta and the price disagree.
+bool absorbed = hasFlow and deltaReliable and zVol >= i_absVolZ and
+     (high - low) <= atr * i_absRange and math.abs(deltaPct) >= 0.30
+// Aggressors were buying and price went nowhere => a seller absorbed them.
+bool absorbBear = absorbed and deltaPct > 0
+bool absorbBull = absorbed and deltaPct < 0
+
+// Stop runs: a prior pivot taken out on a volume surge, then rejected. This is
+// where resting stops became someone else's liquidity.
+float ph = ta.pivothigh(high, i_pivotLen, i_pivotLen)
+float pl = ta.pivotlow(low,  i_pivotLen, i_pivotLen)
+var float lastPH = na
+var float lastPL = na
+var float lastPHcvd = na
+var float lastPLcvd = na
+var float prevPH = na
+var float prevPL = na
+var float prevPHcvd = na
+var float prevPLcvd = na
+
+if not na(ph)
+    prevPH    := lastPH
+    prevPHcvd := lastPHcvd
+    lastPH    := ph
+    lastPHcvd := cvd[i_pivotLen]
+if not na(pl)
+    prevPL    := lastPL
+    prevPLcvd := lastPLcvd
+    lastPL    := pl
+    lastPLcvd := cvd[i_pivotLen]
+
+bool sweepHigh = not na(lastPH) and high > lastPH and close < lastPH and zVol >= 0.5
+bool sweepLow  = not na(lastPL) and low  < lastPL and close > lastPL and zVol >= 0.5
+
+// CVD divergence: price makes the new extreme, cumulative delta does not.
+// The move is not being paid for.
+bool divBear = not na(ph) and not na(prevPH) and ph > prevPH and cvd[i_pivotLen] < prevPHcvd
+bool divBull = not na(pl) and not na(prevPL) and pl < prevPL and cvd[i_pivotLen] > prevPLcvd
+
+// ───────────────────────────────────────────────────────────────────────────
+//  LEVELS — where trades are allowed to happen
+// ───────────────────────────────────────────────────────────────────────────
+//  A trigger without a location is noise. Every published script in this
+//  family draws its levels at equal weight and keeps them forever; here each
+//  carries a strength that decays, and weak ones are dropped rather than drawn.
+
+type Level
+    float  px
+    string kind
+    int    born
+    float  strength
+    int    touches
+    bool   bull
+
+var array<Level> levels = array.new<Level>()
+
+addLevel(float px, string kind, bool bull, float strength) =>
+    if not na(px) and strength > 0
+        array.push(levels, Level.new(px, kind, bar_index, strength, 0, bull))
+        // Cap by dropping the weakest, not the oldest: an hour-old stacked
+        // imbalance that price keeps respecting outranks a fresh weak one.
+        while array.size(levels) > i_maxLevels
+            float worst = 1e18
+            int   at    = 0
+            for i = 0 to array.size(levels) - 1
+                Level l = array.get(levels, i)
+                if l.strength < worst
+                    worst := l.strength
+                    at    := i
+            array.remove(levels, at)
+
+if barstate.isconfirmed and hasFlow and deltaReliable
+    if stackFound
+        addLevel((stackTop + stackBot) / 2.0, stackIsBuy ? "stack_buy" : "stack_sell",
+             stackIsBuy, stackLen / float(i_stackMin) * (1.0 + math.max(zVol, 0.0)))
+    if absorbBull
+        addLevel(low, "absorb_bull", true, 1.0 + math.max(zVol, 0.0))
+    if absorbBear
+        addLevel(high, "absorb_bear", false, 1.0 + math.max(zVol, 0.0))
+    if sweepLow
+        addLevel(low, "sweep_low", true, 1.0 + math.max(zVol, 0.0))
+    if sweepHigh
+        addLevel(high, "sweep_high", false, 1.0 + math.max(zVol, 0.0))
+
+// Age the book of levels and retire what price has invalidated or forgotten.
+if barstate.isconfirmed and array.size(levels) > 0
+    for i = array.size(levels) - 1 to 0
+        Level l = array.get(levels, i)
+        l.strength := l.strength * i_levelDecay
+        if math.abs(close - l.px) <= atr * i_nearAtr
+            l.touches := l.touches + 1
+        // A buy-side level that price closes decisively below has failed.
+        bool failed = l.bull ? close < l.px - atr * 0.75 : close > l.px + atr * 0.75
+        if failed or l.strength < 0.25
+            array.remove(levels, i)
+
+// @function  Strongest level within reach of `px`, on the requested side.
+// @returns   [found, price, strength, kind]
+nearestLevel(float px, bool wantBull, float maxDist) =>
+    bool   found = false
+    float  bestPx = na
+    float  bestStr = 0.0
+    string bestKind = ""
+    if array.size(levels) > 0
+        for i = 0 to array.size(levels) - 1
+            Level l = array.get(levels, i)
+            if l.bull == wantBull and math.abs(px - l.px) <= maxDist and l.strength > bestStr
+                found    := true
+                bestPx   := l.px
+                bestStr  := l.strength
+                bestKind := l.kind
+    [found, bestPx, bestStr, bestKind]
+
+// @function      Keep whichever of two candidate prices is nearer to `from`
+//                on the requested side, ignoring anything inside `minDist`.
+// @returns       The surviving candidate, or na when neither qualifies.
+pickCloser(float best, float cand, float from, bool above, float minDist) =>
+    float out = best
+    if not na(cand)
+        bool ok = above ? cand > from + minDist : cand < from - minDist
+        if ok and (na(out) or (above ? cand < out : cand > out))
+            out := cand
+    out
+
+// @function  Nearest structure price above/below, used to place targets.
+//            Considers the level book plus the profile and VWAP bands, since
+//            those are where resting interest actually sits. A target placed
+//            anywhere else is a number with no reason to be respected.
+nextStructure(float from, bool above, float minDist) =>
+    float best = na
+    best := pickCloser(best, pocPrice, from, above, minDist)
+    best := pickCloser(best, vahPrice, from, above, minDist)
+    best := pickCloser(best, valPrice, from, above, minDist)
+    best := pickCloser(best, vwapVal, from, above, minDist)
+    best := pickCloser(best, vwapUp,  from, above, minDist)
+    best := pickCloser(best, vwapDn,  from, above, minDist)
+    if array.size(levels) > 0
+        for i = 0 to array.size(levels) - 1
+            best := pickCloser(best, array.get(levels, i).px, from, above, minDist)
+    best
+
+// ───────────────────────────────────────────────────────────────────────────
+//  TRIGGERS
+// ───────────────────────────────────────────────────────────────────────────
+//  Continuation triggers are armed only in a trend and only with it.
+//  Reversal triggers are armed only in balance and only at a level.
+//  The regime gate above guarantees these two sets are never armed together.
+
+// Delta flip state: a flip only carries information after sustained one-sided
+// pressure. Without the run requirement every alternating bar is a "flip".
+var int deltaRunSign = 0
+var int deltaRunLen  = 0
+bool deltaFlip = false
+int  curSign = barDelta > 0 ? 1 : barDelta < 0 ? -1 : 0
+
+if barstate.isconfirmed and hasFlow and curSign != 0
+    if curSign == deltaRunSign
+        deltaRunLen += 1
+    else
+        if deltaRunSign != 0 and deltaRunLen >= i_flipRun
+            deltaFlip := true
+        deltaRunSign := curSign
+        deltaRunLen  := 1
+
+[nearBull, nearBullPx, nearBullStr, nearBullKind] = nearestLevel(close, true,  atr * i_nearAtr)
+[nearBear, nearBearPx, nearBearStr, nearBearKind] = nearestLevel(close, false, atr * i_nearAtr)
+
+bool atValueLow  = not na(valPrice) and math.abs(close - valPrice) <= atr * i_nearAtr
+bool atValueHigh = not na(vahPrice) and math.abs(close - vahPrice) <= atr * i_nearAtr
+
+// ── Continuation ───────────────────────────────────────────────────────────
+bool c1Long  = i_armC1 and armLong  and stackFound and stackIsBuy       and deltaPct > 0.15
+bool c1Short = i_armC1 and armShort and stackFound and not stackIsBuy   and deltaPct < -0.15
+bool c2Long  = i_armC2 and armLong  and deltaFlip and curSign ==  1 and nearBull
+bool c2Short = i_armC2 and armShort and deltaFlip and curSign == -1 and nearBear
+bool c3Long  = i_armC3 and armLong  and nearBull and close > open and deltaPct > 0.20 and zVol > 0
+bool c3Short = i_armC3 and armShort and nearBear and close < open and deltaPct < -0.20 and zVol > 0
+
+// ── Reversal ───────────────────────────────────────────────────────────────
+bool r1Long  = i_armR1 and armFade and absorbBull and (nearBull or atValueLow)
+bool r1Short = i_armR1 and armFade and absorbBear and (nearBear or atValueHigh)
+bool r2Long  = i_armR2 and armFade and sweepLow  and deltaPct >  0.10
+bool r2Short = i_armR2 and armFade and sweepHigh and deltaPct < -0.10
+bool r3Long  = i_armR3 and armFade and divBull and atValueLow
+bool r3Short = i_armR3 and armFade and divBear and atValueHigh
+
+// First match wins, strongest setup family first. Stacked imbalance is the
+// highest-conviction read in a footprint, so it leads.
+string setup = c1Long or c1Short ? "stack_break" :
+     c2Long or c2Short ? "delta_flip" :
+     c3Long or c3Short ? "level_retest" :
+     r1Long or r1Short ? "absorption" :
+     r2Long or r2Short ? "stop_run" :
+     r3Long or r3Short ? "cvd_divergence" : ""
+
+bool rawLong  = c1Long  or c2Long  or c3Long  or r1Long  or r2Long  or r3Long
+bool rawShort = c1Short or c2Short or c3Short or r1Short or r2Short or r3Short
+bool rawSignal = (rawLong or rawShort) and not (rawLong and rawShort)
+bool isLong = rawLong and not rawShort
+
+// ───────────────────────────────────────────────────────────────────────────
+//  SCORING
+// ───────────────────────────────────────────────────────────────────────────
+//  Everything is z-scored or ratio-normalised rather than compared against a
+//  raw threshold. A published script that fires on "volume > 2500" needs
+//  retuning for every instrument and silently stops firing when the volatility
+//  regime shifts. These weights transfer.
+
+clamp01(float v) => math.max(0.0, math.min(1.0, v))
+
+float sDelta  = clamp01(math.abs(zDelta) / 3.0)
+float sVol    = clamp01(zVol / 3.0)
+float sImb    = clamp01(math.max(stackLen, math.max(buyImbCount, sellImbCount)) / float(i_stackMin * 2))
+float sLevel  = clamp01((isLong ? nearBullStr : nearBearStr) / 3.0)
+float sRegime = regime == "balance" ? clamp01(1.0 - math.abs(vwapDist) / (2.0 * i_trendMult))
+     : clamp01(math.abs(vwapDist) / (2.0 * i_trendMult))
+
+float wSum = i_wDelta + i_wVol + i_wImb + i_wLevel + i_wRegime
+float score = wSum > 0 ?
+     (sDelta * i_wDelta + sVol * i_wVol + sImb * i_wImb +
+      sLevel * i_wLevel + sRegime * i_wRegime) / wSum : 0.0
+
+// ───────────────────────────────────────────────────────────────────────────
+//  TRADE PLAN
+// ───────────────────────────────────────────────────────────────────────────
+//  A signal is not permitted to exist without a stop, a target, an R:R and a
+//  net-of-cost edge. This is the whole difference between an indicator and
+//  something a bot can act on.
+
+float entry = close
+
+// The stop sits beyond whatever structure invalidates the idea. For a stacked
+// imbalance that is the far edge of the zone; for a stop run it is the wick
+// that did the running; otherwise the signal bar's own extreme.
+float structLong  = stackFound and stackIsBuy      and not na(stackBot) ? math.min(low,  stackBot) : low
+float structShort = stackFound and not stackIsBuy  and not na(stackTop) ? math.max(high, stackTop) : high
+
+float stopPx  = isLong ? structLong - atr * i_stopAtr : structShort + atr * i_stopAtr
+float stopDist = math.abs(entry - stopPx)
+
+float tp1Raw = stopDist > 0 ? nextStructure(entry, isLong, stopDist * i_minRR) : na
+// No structure in range is not a reason to invent one at a round number; the
+// R-multiple floor is the fallback, and the R:R gate below still has to pass.
+float tp1 = na(tp1Raw) ? (isLong ? entry + stopDist * i_minRR : entry - stopDist * i_minRR) : tp1Raw
+float tp2 = isLong ? entry + stopDist * i_tp2Mult : entry - stopDist * i_tp2Mult
+
+float rr       = stopDist > 0 ? math.abs(tp1 - entry) / stopDist : 0.0
+float edgeBps  = entry > 0 ? math.abs(tp1 - entry) / entry * 10000.0 : 0.0
+float netBps   = edgeBps - i_costBps
+
+// ───────────────────────────────────────────────────────────────────────────
+//  GATES — every one of these must pass
+// ───────────────────────────────────────────────────────────────────────────
+var int lastSignalBar = -100000
+
+bool gateData     = hasFlow and deltaReliable
+bool gateRegime   = regime != "dead"
+bool gateScore    = score >= i_minScore
+bool gateRR       = rr >= i_minRR and stopDist > 0
+bool gateCost     = netBps > 0 and edgeBps >= costFloorBps
+bool gateCooldown = bar_index - lastSignalBar >= i_cooldown
+bool gateBar      = barstate.isconfirmed
+
+bool signalFires = rawSignal and gateData and gateRegime and gateScore and
+     gateRR and gateCost and gateCooldown and gateBar
+
+if signalFires
+    lastSignalBar := bar_index
+
+bool longSignal  = signalFires and isLong
+bool shortSignal = signalFires and not isLong
+
+// Why the most recent candidate was rejected — surfaced on the dashboard so a
+// quiet chart is explainable rather than mysterious.
+string blockedBy = not rawSignal ? "no setup" :
+     not gateData     ? (hasFlow ? "delta sources disagree" : "no order flow data") :
+     not gateRegime   ? "regime dead (below cost floor)" :
+     not gateScore    ? "score " + str.tostring(score, "#.00") + " < " + str.tostring(i_minScore, "#.00") :
+     not gateRR       ? "R:R " + str.tostring(rr, "#.0") + " < " + str.tostring(i_minRR, "#.0") :
+     not gateCost     ? "edge " + str.tostring(edgeBps, "#.0") + "bps under cost floor" :
+     not gateCooldown ? "cooldown" : ""
+
+// ───────────────────────────────────────────────────────────────────────────
+//  ALERT PAYLOAD
+// ───────────────────────────────────────────────────────────────────────────
+//  Deterministic id = symbol + timeframe + bar time + setup + side. The bot
+//  keys on it for idempotency: webhook delivery is at-least-once, and a
+//  duplicate POST must never open a second position.
+
+string signalId = syminfo.tickerid + "-" + timeframe.period + "-" +
+     str.tostring(time, "#") + "-" + setup + "-" + (isLong ? "L" : "S")
+
+payloadJson(string token) =>
+    '{"v":1,"id":"' + signalId + '"' +
+     ',"sym":"' + syminfo.tickerid + '"' +
+     ',"tf":"' + timeframe.period + '"' +
+     ',"side":"' + (isLong ? "long" : "short") + '"' +
+     ',"setup":"' + setup + '"' +
+     ',"tier":"' + dataTier + '"' +
+     ',"regime":"' + regime + '"' +
+     ',"t":' + str.tostring(time, "#") +
+     ',"entry":' + str.tostring(entry, format.mintick) +
+     ',"stop":' + str.tostring(stopPx, format.mintick) +
+     ',"tp1":' + str.tostring(tp1, format.mintick) +
+     ',"tp2":' + str.tostring(tp2, format.mintick) +
+     ',"rr":' + str.tostring(rr, "#.00") +
+     ',"conf":' + str.tostring(score, "#.00") +
+     ',"edge_bps":' + str.tostring(edgeBps, "#.0") +
+     ',"cost_bps":' + str.tostring(i_costBps, "#.0") +
+     ',"net_bps":' + str.tostring(netBps, "#.0") +
+     ',"risk_pct":' + str.tostring(i_riskPct, "#.00") +
+     ',"token":"' + token + '"}'
