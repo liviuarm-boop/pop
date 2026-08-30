@@ -113,10 +113,15 @@ if i_showDash and barstate.islast
          text_size = size.small, text_halign = text.align_right, bgcolor = C_BG)
 
     dashRow(dash, 1, "Data",     tierTxt, tierCol)
-    dashRow(dash, 2, "Agreement", not useCmp ? "single source"
-         : deltaReliable ? "ok · gap " + str.tostring(deltaGap, "#.00")
+    // Two different failures land on this row: the ladder not covering the bar,
+    // and two delta measurements disagreeing. They need different fixes, so the
+    // row says which one it is rather than just "unreliable".
+    dashRow(dash, 2, "Agreement",
+         not ladderComplete ? "LADDER GAP " + str.tostring(fpGap * 100, "#") + "%"
+         : not useCmp       ? "single source"
+         : deltaReliable    ? "ok · gap " + str.tostring(deltaGap, "#.00")
          : "DISAGREE · " + str.tostring(deltaGap, "#.00"),
-         not useCmp ? C_MUTE : deltaReliable ? C_BULL : C_BEAR)
+         not ladderComplete ? C_BEAR : not useCmp ? C_MUTE : deltaReliable ? C_BULL : C_BEAR)
     dashRow(dash, 3, "Regime",   regime + " · vol pct " + str.tostring(volRank, "#"), regimeCol)
     dashRow(dash, 4, "Delta",    str.tostring(deltaPct * 100.0, "#.0") + "%  z " + str.tostring(zDelta, "#.0"),
          barDelta >= 0 ? C_BULL : C_BEAR)

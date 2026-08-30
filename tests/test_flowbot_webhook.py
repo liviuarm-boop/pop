@@ -185,3 +185,34 @@ class TestVenueFailure:
         assert status == 503
         assert router.executor.open_count == 0
         assert "not listed" in body["error"]
+
+    def test_a_503_does_not_consume_the_signal_id(self):
+        """503 invites a retry, so the retry has to be allowed to work.
+
+        Recording the id on the way in would mark a signal handled that nobody
+        ever evaluated: the sender retries, gets answered "duplicate", and a
+        good signal is dropped permanently by the very mechanism meant to
+        protect against double-fills.
+        """
+        session = FakeSession(info={"symbols": []})
+        router = make_router(session=session)
+        raw = body_of()
+
+        assert router.handle(raw)[0] == 503
+
+        # Venue recovers.
+        router.client = BinanceUsdMPublic(session=FakeSession(), ttl=60.0)
+        status, body = router.handle(raw)
+        assert status == 200
+        assert body.get("duplicate") is not True
+        assert body["accept"] is True
+        assert router.executor.open_count == 1
+
+    def test_a_rejected_signal_still_consumes_its_id(self):
+        """A decision was reached. Redelivering it must not re-evaluate."""
+        router = make_router()
+        raw = body_of(rr=0.5)
+        first = router.handle(raw)[1]
+        second = router.handle(raw)[1]
+        assert first["accept"] is False
+        assert second.get("duplicate") is True

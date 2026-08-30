@@ -85,10 +85,13 @@ i_rows = input.int(12, "Reconstructed rows per bar", minval = 6, maxval = 80, gr
                "noise. A 1m crypto bar yields roughly 60 prints at 1S, so 12 is about right; " +
                "raise it on 5m or 15m, where each bar carries several hundred.")
 
-i_useNativeFp = input.bool(true, "Use native footprint delta when available", group = GRP_DATA,
-     tooltip = "request.footprint() returns TradingView's own exchange-classified delta " +
-               "(Premium/Ultimate). When present it overrides the tick-rule delta as the " +
-               "authoritative bar delta, and the tick-rule value becomes a cross-check.")
+i_useNativeFp = input.bool(true, "Cross-check the ladder against footprint delta", group = GRP_DATA,
+     tooltip = "The price ladder is the single source of both delta and volume, so they " +
+               "can never disagree with each other. That frees request.footprint()'s own " +
+               "bar delta to act as a completeness check: if the rows sum to something " +
+               "materially different from what the footprint says the bar did, rows are " +
+               "missing and every imbalance read off that ladder covers only part of the " +
+               "auction. Bars failing this check cannot signal.")
 
 i_useTaLib = input.bool(true, "Cross-check delta against TradingView ta library", group = GRP_DATA,
      tooltip = "Independent second opinion from ta.requestUpAndDownVolume, sampled at the " +
@@ -170,6 +173,13 @@ i_levelDecay = input.float(0.985, "Level strength decay per bar", minval = 0.90,
      tooltip = "Untouched levels lose relevance. Below the prune floor they are dropped. " +
                "Published scripts draw every level at equal weight forever, which is why " +
                "their charts become unreadable after an hour.")
+
+i_touchBoost = input.float(0.04, "Strength gained per touch", minval = 0.0, maxval = 0.5, step = 0.01,
+     group = GRP_LEVEL,
+     tooltip = "Every bar that price spends near a level adds this fraction to its " +
+               "strength, offsetting decay. A level the market keeps respecting survives; " +
+               "one it walked away from fades out. Set to 0 to make levels decay purely " +
+               "with age.")
 
 i_pivotLen = input.int(8, "Pivot length (sweeps & divergence)", minval = 3, maxval = 30, group = GRP_LEVEL)
 
@@ -396,10 +406,26 @@ bool hasLadder  = rowCount > 0 and (ladderBuy + ladderSell) > 0
 string dataTier = hasLadder and nativeRows ? "A" : hasLadder ? "B" : "NONE"
 bool   hasFlow  = dataTier != "NONE"
 
+// Delta and volume MUST come from the same source. Taking delta from
+// fpNative.delta() (the whole bar) while taking volume from the ladder lets
+// deltaPct exceed 100% whenever the ladder does not cover the whole bar — and
+// it silently inflates every delta-derived score rather than failing.
 float ladderDelta = ladderBuy - ladderSell
-float barDelta    = hasNativeFp ? fpDeltaNative : ladderDelta
+float barDelta    = ladderDelta
 float barVolume   = hasLadder ? ladderBuy + ladderSell : nz(volume)
-float deltaPct    = barVolume > 0 ? barDelta / barVolume : 0.0
+float deltaPct    = barVolume > 0 ? math.max(-1.0, math.min(1.0, barDelta / barVolume)) : 0.0
+
+// With the ladder as the single source, the footprint's own bar delta becomes a
+// free completeness check: if the rows summed to something materially different
+// from what the footprint says the bar did, the ladder is missing rows and every
+// imbalance read off it is measuring a fraction of the auction.
+float fpGap = 0.0
+bool  ladderComplete = true
+if hasNativeFp and hasLadder
+    float fpRef = math.max(math.max(math.abs(ladderDelta), math.abs(fpDeltaNative)),
+         nz(ta.sma(volume, 20), volume) * 0.05)
+    fpGap := fpRef > 0 ? math.abs(ladderDelta - fpDeltaNative) / fpRef : 0.0
+    ladderComplete := fpGap <= i_deltaTol
 
 // ── Independent cross-check ────────────────────────────────────────────────
 //  A third real measurement, from the TradingView ta library. Its job is not to
@@ -423,7 +449,7 @@ if useCmp
     float refMag = math.max(math.max(math.abs(barDelta), math.abs(taDelta)), avgVol * 0.05)
     deltaGap := refMag > 0 ? math.abs(barDelta - taDelta) / refMag : 0.0
 
-bool deltaReliable = not useCmp or deltaGap <= i_deltaTol
+bool deltaReliable = (not useCmp or deltaGap <= i_deltaTol) and ladderComplete
 
 // ── Derived flow metrics ───────────────────────────────────────────────────
 var float cvd = 0.0
@@ -736,6 +762,10 @@ if barstate.isconfirmed and array.size(levels) > 0
         l.strength := l.strength * i_levelDecay
         if math.abs(close - l.px) <= atr * i_nearAtr
             l.touches := l.touches + 1
+            // A level price keeps returning to is worth more than one it left
+            // behind. Without this the touch count was recorded and never read,
+            // and decay treated a respected level the same as a forgotten one.
+            l.strength := l.strength * (1.0 + i_touchBoost)
         // A buy-side level that price closes decisively below has failed.
         bool failed = l.bull ? close < l.px - atr * 0.75 : close > l.px + atr * 0.75
         if failed or l.strength < 0.25
@@ -889,7 +919,12 @@ float tp1Raw = stopDist > 0 ? nextStructure(entry, isLong, stopDist * i_minRR) :
 // No structure in range is not a reason to invent one at a round number; the
 // R-multiple floor is the fallback, and the R:R gate below still has to pass.
 float tp1 = na(tp1Raw) ? (isLong ? entry + stopDist * i_minRR : entry - stopDist * i_minRR) : tp1Raw
-float tp2 = isLong ? entry + stopDist * i_tp2Mult : entry - stopDist * i_tp2Mult
+// tp1 is placed at real structure and can land well beyond the tp2 multiple.
+// A second target nearer than the first is not a scale-out plan, it is a
+// malformed trade — and the bot rejects the whole payload for it, so the chart
+// would show a signal the bot silently never received.
+float tp2Raw = isLong ? entry + stopDist * i_tp2Mult : entry - stopDist * i_tp2Mult
+float tp2 = isLong ? math.max(tp2Raw, tp1) : math.min(tp2Raw, tp1)
 
 float rr       = stopDist > 0 ? math.abs(tp1 - entry) / stopDist : 0.0
 float edgeBps  = entry > 0 ? math.abs(tp1 - entry) / entry * 10000.0 : 0.0
@@ -920,7 +955,10 @@ bool shortSignal = signalFires and not isLong
 // Why the most recent candidate was rejected — surfaced on the dashboard so a
 // quiet chart is explainable rather than mysterious.
 string blockedBy = not rawSignal ? "no setup" :
-     not gateData     ? (hasFlow ? "delta sources disagree" : "no order flow data") :
+     not gateData     ? (not hasFlow ? "no order flow data"
+          : not ladderComplete ? "ladder incomplete (rows miss " +
+               str.tostring(fpGap * 100, "#") + "% of bar)"
+          : "delta sources disagree") :
      not gateRegime   ? "regime dead (below cost floor)" :
      not gateScore    ? "score " + str.tostring(score, "#.00") + " < " + str.tostring(i_minScore, "#.00") :
      not gateRR       ? "R:R " + str.tostring(rr, "#.0") + " < " + str.tostring(i_minRR, "#.0") :
@@ -1072,10 +1110,15 @@ if i_showDash and barstate.islast
          text_size = size.small, text_halign = text.align_right, bgcolor = C_BG)
 
     dashRow(dash, 1, "Data",     tierTxt, tierCol)
-    dashRow(dash, 2, "Agreement", not useCmp ? "single source"
-         : deltaReliable ? "ok · gap " + str.tostring(deltaGap, "#.00")
+    // Two different failures land on this row: the ladder not covering the bar,
+    // and two delta measurements disagreeing. They need different fixes, so the
+    // row says which one it is rather than just "unreliable".
+    dashRow(dash, 2, "Agreement",
+         not ladderComplete ? "LADDER GAP " + str.tostring(fpGap * 100, "#") + "%"
+         : not useCmp       ? "single source"
+         : deltaReliable    ? "ok · gap " + str.tostring(deltaGap, "#.00")
          : "DISAGREE · " + str.tostring(deltaGap, "#.00"),
-         not useCmp ? C_MUTE : deltaReliable ? C_BULL : C_BEAR)
+         not ladderComplete ? C_BEAR : not useCmp ? C_MUTE : deltaReliable ? C_BULL : C_BEAR)
     dashRow(dash, 3, "Regime",   regime + " · vol pct " + str.tostring(volRank, "#"), regimeCol)
     dashRow(dash, 4, "Delta",    str.tostring(deltaPct * 100.0, "#.0") + "%  z " + str.tostring(zDelta, "#.0"),
          barDelta >= 0 ? C_BULL : C_BEAR)

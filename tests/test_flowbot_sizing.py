@@ -8,6 +8,7 @@ import pytest
 
 from flowbot.sizing import (
     SizingConfig,
+    _floor_to_step,
     liquidation_distance_frac,
     size_position,
 )
@@ -159,3 +160,39 @@ class TestValidation:
         long_d = size_position(10_000, ENTRY, ENTRY * 0.995, 1.0, 0.004, info)
         short_d = size_position(10_000, ENTRY, ENTRY * 1.005, 1.0, 0.004, info)
         assert long_d.qty == pytest.approx(short_d.qty, rel=0.01)
+
+
+class TestLotRounding:
+    """Exchanges validate quantity precision against their own step size.
+
+    The obvious `floor(v / step) * step` yields 0.059000000000000004 for a
+    0.001 step, which is not a multiple of 0.001 in the base the venue checks.
+    """
+
+    def test_rounds_exactly_to_the_step(self):
+        assert _floor_to_step(0.0593, 0.001) == 0.059
+        assert repr(_floor_to_step(0.0593, 0.001)) == "0.059"
+
+    @pytest.mark.parametrize(
+        "value,step,expected",
+        [
+            (1.23456, 0.01, 1.23),
+            (7.0, 1.0, 7.0),
+            (0.4, 0.001, 0.4),
+            (0.0009, 0.001, 0.0),
+            (99.999, 0.1, 99.9),
+        ],
+    )
+    def test_floors_never_rounds_up(self, value, step, expected):
+        assert _floor_to_step(value, step) == pytest.approx(expected, abs=1e-12)
+
+    def test_zero_step_passes_through(self):
+        assert _floor_to_step(1.2345, 0.0) == 1.2345
+
+    def test_sized_quantity_is_an_exact_multiple(self, info):
+        from decimal import Decimal
+
+        d = size_position(10_000, ENTRY, long_stop(0.005), 1.0, 0.004, info)
+        assert d.accepted
+        remainder = Decimal(str(d.qty)) % Decimal(str(info.step_size))
+        assert remainder == 0

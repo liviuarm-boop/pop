@@ -40,8 +40,8 @@ configured to and the guard checks the boundary that actually exists.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
+from decimal import ROUND_FLOOR, Decimal
 
 from flowbot.venue import SymbolInfo
 
@@ -94,9 +94,19 @@ class SizingDecision:
 
 
 def _floor_to_step(value: float, step: float) -> float:
+    """Round a quantity down to the venue's lot step, exactly.
+
+    `math.floor(v / step) * step` is the obvious form and it is wrong in a way
+    that reaches the exchange: floor(0.0593 / 0.001) * 0.001 is
+    0.059000000000000004, not 0.059, and a venue that validates quantity
+    precision against its own step size rejects the order. Decimal does the
+    arithmetic in the base the step is actually expressed in.
+    """
     if step <= 0:
         return value
-    return math.floor(value / step) * step
+    dv = Decimal(str(value))
+    ds = Decimal(str(step))
+    return float((dv / ds).to_integral_value(rounding=ROUND_FLOOR) * ds)
 
 
 def liquidation_distance_frac(leverage: float, maintenance_margin_rate: float) -> float:

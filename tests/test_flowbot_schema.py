@@ -143,6 +143,33 @@ class TestMalformed:
             parse_signal(payload(risk_pct=risk))
 
 
+class TestTargetOrdering:
+    """The invariant that silently broke the Pine-to-bot handoff.
+
+    tp1 is placed at real structure and can land well beyond the fixed tp2
+    multiple; tp2 was computed independently at 2.5R. Whenever structure sat
+    further out than that, the indicator emitted tp2 < tp1, this parser rejected
+    the entire payload, and a signal visible on the chart never reached the bot.
+    The Pine now clamps tp2 so it can never be nearer than tp1 -- these lock the
+    contract from this side.
+    """
+
+    def test_distant_structure_target_is_accepted(self):
+        far = VALID["entry"] + (VALID["tp1"] - VALID["entry"]) * 4
+        s = parse_signal(payload(tp1=far, tp2=far))
+        assert s.tp2 >= s.tp1
+
+    def test_equal_targets_are_valid(self):
+        """Clamping collapses tp2 onto tp1 when structure is beyond the multiple."""
+        s = parse_signal(payload(tp2=VALID["tp1"]))
+        assert s.tp2 == s.tp1
+
+    def test_short_side_ordering(self):
+        far = VALID["entry"] - 400.0
+        s = parse_signal(payload(side="short", stop=42234.3, tp1=far, tp2=far))
+        assert s.tp2 <= s.tp1
+
+
 class TestDerived:
     def test_stop_distance_fraction(self):
         s = parse_signal(payload())

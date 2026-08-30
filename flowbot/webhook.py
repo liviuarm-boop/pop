@@ -84,13 +84,22 @@ class SignalRouter:
             return True
         return hmac.compare_digest(expected, signal.token)
 
-    def _is_duplicate(self, signal_id: str, now: float) -> bool:
-        if signal_id in self._seen:
-            return True
+    def _already_seen(self, signal_id: str) -> bool:
+        return signal_id in self._seen
+
+    def _record_seen(self, signal_id: str, now: float) -> None:
+        """Mark a signal handled.
+
+        Deliberately separate from the membership test, and deliberately called
+        only once a decision exists. Recording on the way in would mark a signal
+        seen even when the venue was unreachable and we returned 503 -- and 503
+        is exactly the status that invites a retry. The retry would then be
+        answered "duplicate", and a signal nobody ever evaluated would be
+        dropped for good.
+        """
         self._seen[signal_id] = now
         while len(self._seen) > self.config.seen_ids_capacity:
             self._seen.popitem(last=False)
-        return False
 
     # -- main path --------------------------------------------------------
     def handle(self, body: bytes, now: float | None = None) -> tuple[int, dict]:
@@ -129,7 +138,7 @@ class SignalRouter:
             # Clock skew is one thing; a bar timestamped in the future is another.
             return 409, {"ok": False, "error": "signal timestamped in the future"}
 
-        if self._is_duplicate(signal.id, now):
+        if self._already_seen(signal.id):
             log.info("duplicate delivery of %s ignored", signal.id)
             return 200, {"ok": True, "duplicate": True, "signal_id": signal.id}
 
@@ -168,6 +177,8 @@ class SignalRouter:
         else:
             log.info("declined %s: %s", signal.id, decision.reason)
 
+        # Only now: the signal has been evaluated and its outcome is final.
+        self._record_seen(signal.id, now)
         return 200, {"ok": True, **decision.as_row()}
 
 
