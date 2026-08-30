@@ -19,7 +19,13 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["solmeme*"]
+include = ["solmeme*", "flowbot*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "live: hits real exchange endpoints over the network; excluded by default",
+]
+# Live tests are opt-in: the default suite must be deterministic and runnable
+# offline. `python -m pytest -m live` overrides this and runs only those.
+addopts = "-m 'not live'"

@@ -1,0 +1,30 @@
+// ═══════════════════════════════════════════════════════════════════════════
+//  ORDER FLOW SCALPER — INDICATOR
+// ═══════════════════════════════════════════════════════════════════════════
+//  GENERATED FILE — do not edit. Edit pine/src/*.pine and run
+//  `python scripts/build_pine.py`.
+//
+//  A regime-gated, cost-floored order flow scalping signal for crypto perps,
+//  synthesised from the ten most-used published TradingView order flow scripts
+//  and built on real classified order flow only.
+//
+//  Every alert carries a complete trade plan — entry, stop, two targets, R:R,
+//  net-of-cost edge in basis points, confidence and data provenance — as JSON,
+//  ready for a webhook.
+//
+//  WHAT THIS IS NOT: a level 2 order book. TradingView serves classified trade
+//  data, not resting limit orders. Imbalance here means aggressor imbalance in
+//  prints that already happened, which is a real and useful thing, and is not
+//  the same as seeing size resting on the bid.
+//
+//  Alerts fire once per bar close, on confirmed bars only. Intrabar signals
+//  repaint, and a repainting signal wired to a bot is a machine for losing
+//  money quickly.
+// ═══════════════════════════════════════════════════════════════════════════
+
+//@version=6
+indicator("Order Flow Scalper", "OF Scalper", overlay = true,
+     max_boxes_count = 500, max_labels_count = 500, max_lines_count = 500,
+     max_bars_back = 1000)
+
+import TradingView/ta/{{TA_VERSION}} as tvta

@@ -1,0 +1,34 @@
+
+// ───────────────────────────────────────────────────────────────────────────
+//  DISPLAY (minimal — the indicator is the one you read)
+// ───────────────────────────────────────────────────────────────────────────
+plot(vwapVal,  "VWAP", color = color.new(#78909C, 30))
+plot(pocPrice, "POC",  color = #FFC107, linewidth = 2, style = plot.style_linebr)
+plotshape(longSignal,  "Long",  shape.triangleup,   location.belowbar, color = #26A69A, size = size.tiny)
+plotshape(shortSignal, "Short", shape.triangledown, location.abovebar, color = #EF5350, size = size.tiny)
+
+// ───────────────────────────────────────────────────────────────────────────
+//  ORDERS
+// ───────────────────────────────────────────────────────────────────────────
+//  Size comes from risk, not from a fixed quantity or a fixed percent of
+//  equity: the distance to the stop varies bar to bar, so a fixed size means a
+//  different amount of money at risk on every trade. Risk per trade is the
+//  thing that should be constant.
+//
+//  Note what is deliberately missing: leverage. A backtest cannot be liquidated
+//  and will happily report a profit on a position that would have been closed
+//  by the exchange first. The live path handles that in flowbot/sizing.py,
+//  where liquidation distance sets the ceiling on usable leverage.
+
+float riskCapital = strategy.equity * i_riskPct / 100.0
+float orderQty    = stopDist > 0 ? riskCapital / stopDist : na
+
+if longSignal and strategy.position_size == 0 and not na(orderQty) and orderQty > 0
+    strategy.entry("L", strategy.long, qty = orderQty)
+    strategy.exit("L1", "L", stop = stopPx, limit = tp1, qty_percent = 50)
+    strategy.exit("L2", "L", stop = stopPx, limit = tp2)
+
+if shortSignal and strategy.position_size == 0 and not na(orderQty) and orderQty > 0
+    strategy.entry("S", strategy.short, qty = orderQty)
+    strategy.exit("S1", "S", stop = stopPx, limit = tp1, qty_percent = 50)
+    strategy.exit("S2", "S", stop = stopPx, limit = tp2)

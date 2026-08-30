@@ -1,0 +1,33 @@
+// ═══════════════════════════════════════════════════════════════════════════
+//  ORDER FLOW SCALPER — STRATEGY TWIN
+// ═══════════════════════════════════════════════════════════════════════════
+//  GENERATED FILE — do not edit. Edit pine/src/*.pine and run
+//  `python scripts/build_pine.py`.
+//
+//  Identical signal core to the indicator, wrapped in strategy() so the
+//  mechanics and the cost drag can be inspected on real bars.
+//
+//  READ THIS BEFORE TRUSTING A NUMBER IN THE PERFORMANCE PANEL:
+//
+//  1. Lower-timeframe history on TradingView is measured in days, not months.
+//     A backtest on Tier A/B data covers a short window and cannot produce a
+//     statistically meaningful sample. This twin is a mechanism check — do the
+//     stops and targets land where the indicator drew them, and does the cost
+//     drag show up — not evidence of an edge.
+//  2. When a bar contains both the stop and the target, Pine cannot know which
+//     came first and resolves it pessimistically. That is the correct default
+//     and it still means fills are approximate.
+//  3. Commission and slippage below default to a major perp venue's taker
+//     rate. Set them to YOUR venue's before reading any result.
+// ═══════════════════════════════════════════════════════════════════════════
+
+//@version=6
+strategy("Order Flow Scalper Strategy", "OF Scalper ST", overlay = true,
+     max_boxes_count = 500, max_labels_count = 500, max_lines_count = 500,
+     max_bars_back = 1000,
+     initial_capital = 1000,
+     commission_type = strategy.commission.percent, commission_value = 0.045,
+     slippage = 2,
+     process_orders_on_close = true, calc_on_every_tick = false)
+
+import TradingView/ta/{{TA_VERSION}} as tvta

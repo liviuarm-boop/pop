@@ -1,0 +1,82 @@
+// ═══════════════════════════════════════════════════════════════════════════
+//  FOOTPRINT PROBE — what does request.footprint() actually return?
+// ═══════════════════════════════════════════════════════════════════════════
+//  Not part of the scalper. This exists because the scalper was built on an
+//  assumption about the footprint API taken from a documentation example and
+//  never verified, and that assumption turned out to be wrong in a way no
+//  amount of code review could catch: the code was correct, the belief under
+//  it was not.
+//
+//  This asks the API one question and prints the answer. Nothing else.
+//  Add it to a chart, read the table, and every guess becomes a fact.
+// ═══════════════════════════════════════════════════════════════════════════
+
+//@version=6
+indicator("Footprint Probe", "FP Probe", overlay = true, max_labels_count = 100)
+
+ticksPerRow = input.int(4, "ticks_per_row passed to request.footprint()", minval = 1)
+vaPct       = input.int(70, "va_percent", minval = 1, maxval = 99)
+showRows    = input.int(8, "Rows to print individually", minval = 1, maxval = 40)
+
+footprint fp = request.footprint(ticksPerRow, vaPct)
+
+var table t = table.new(position.top_left, 2, 16, bgcolor = color.new(#0B0F14, 5),
+     border_color = color.new(color.gray, 60), border_width = 1)
+
+row(int r, string k, string v) =>
+    table.cell(t, 0, r, " " + k, text_color = #8A97A6, text_size = size.small,
+         text_halign = text.align_left)
+    table.cell(t, 1, r, v + " ", text_color = #E3E8EF, text_size = size.small,
+         text_halign = text.align_right)
+
+if barstate.islast
+    row(0, "FOOTPRINT PROBE", "")
+    if na(fp)
+        row(1, "request.footprint()", "returned na")
+        row(2, "meaning", "not served on this plan/symbol")
+    else
+        array<volume_row> rows = fp.rows()
+        int n = array.size(rows)
+        row(1, "fp.delta()", str.tostring(fp.delta(), "#.##"))
+        row(2, "fp.rows() count", str.tostring(n))
+        row(3, "bar range", str.tostring(high - low, format.mintick))
+        row(4, "ticks_per_row asked", str.tostring(ticksPerRow) +
+             "  (= " + str.tostring(ticksPerRow * syminfo.mintick, format.mintick) + ")")
+        row(5, "syminfo.mintick", str.tostring(syminfo.mintick, format.mintick))
+
+        if n > 0
+            // If rows are a real ladder these are narrow and many. If they are
+            // an aggregate, one row spans a large slice of the bar.
+            volume_row first = array.get(rows, 0)
+            volume_row last  = array.get(rows, n - 1)
+            float lo = math.min(first.down_price(), last.down_price())
+            float hi = math.max(first.up_price(),  last.up_price())
+            row(6, "rows span", str.tostring(hi - lo, format.mintick) +
+                 "  of " + str.tostring(high - low, format.mintick))
+            row(7, "one row height", str.tostring(first.up_price() - first.down_price(),
+                 format.mintick))
+
+            float sumBuy  = 0.0
+            float sumSell = 0.0
+            for r in rows
+                sumBuy  += r.buy_volume()
+                sumSell += r.sell_volume()
+            row(8, "sum of rows buy/sell", str.tostring(sumBuy, "#.##") + " / " +
+                 str.tostring(sumSell, "#.##"))
+            row(9, "rows delta vs fp.delta()",
+                 str.tostring(sumBuy - sumSell, "#.##") + " vs " +
+                 str.tostring(fp.delta(), "#.##"))
+            row(10, "bar volume", str.tostring(volume, "#.##"))
+
+            // Individual rows, low to high as returned — order is not assumed.
+            int shown = math.min(n, showRows)
+            for i = 0 to shown - 1
+                volume_row vr = array.get(rows, i)
+                label.new(bar_index + 2, (vr.up_price() + vr.down_price()) / 2.0,
+                     str.tostring(i) + ": " +
+                     str.tostring(vr.down_price(), format.mintick) + "-" +
+                     str.tostring(vr.up_price(), format.mintick) + "  B" +
+                     str.tostring(vr.buy_volume(), "#.#") + " S" +
+                     str.tostring(vr.sell_volume(), "#.#"),
+                     style = label.style_label_left, color = #00000000,
+                     textcolor = #E3E8EF, size = size.small)

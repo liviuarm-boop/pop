@@ -9,6 +9,8 @@ research/data/
 .pytest_cache/
 .ruff_cache/
 *.egg-info/
-dist/
-build/
+# Anchored to the repo root: these are Python build artifacts. Unanchored they
+# also swallowed pine/dist/, which holds generated files that must be committed.
+/dist/
+/build/
 .ipynb_checkpoints/
