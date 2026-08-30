@@ -32,7 +32,7 @@ The dashboard's **Data** row. Everything else depends on it.
 
 | reading | meaning |
 |---|---|
-| `A · native footprint` | `request.footprint()` is serving exchange-classified delta. Best case. |
+| `A · native footprint rows` | `request.footprint()` is serving a real, exchange-classified price ladder built from tick data. Best case. |
 | `B · tick-rule intrabar` | Real intrabar prints, classified by the tick rule. Real data, coarser inference. |
 | `NO ORDER FLOW DATA` | Neither source is available for this symbol. **No signals will fire, by design.** |
 
@@ -65,7 +65,19 @@ python scripts/build_pine.py --ta-version <number shown on the library's script 
 call still compiles and returns `na`; the script detects that and runs on Tier B.
 You lose the native delta, not the indicator.
 
-**3. Ticks-based timeframes need an Expert-tier plan.** Setting *Cross-check
+**3. The native footprint row API.** The ladder is built from `footprint.rows()`
+and the `volume_row` accessors. If your editor rejects any of them, rebuild
+without that block and the script falls back to the tick-rule reconstruction,
+which needs no footprint API at all:
+
+```bash
+python scripts/build_pine.py --no-native-rows
+```
+
+You lose ladder resolution, not the indicator. The dashboard will read
+`B · tick-rule intrabar` instead of `A`.
+
+**4. Ticks-based timeframes need an Expert-tier plan.** Setting *Cross-check
 resolution* to `1T` on a lesser plan compiles fine and then fails at runtime with
 `This script uses ticks-based timeframes, which are only available to users with
 Expert and higher-tier plans`. Tick data is the strongest classification Pine can

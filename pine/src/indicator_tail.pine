@@ -96,7 +96,7 @@ var table dash = table.new(dashPosition(i_dashPos), 2, 9,
      frame_color = color.new(C_MUTE, 50), frame_width = 1)
 
 if i_showDash and barstate.islast
-    string tierTxt = dataTier == "A" ? "A · native footprint"
+    string tierTxt = dataTier == "A" ? "A · native footprint rows"
          : dataTier == "B" ? "B · tick-rule intrabar" : "NO ORDER FLOW DATA"
     color  tierCol = dataTier == "A" ? C_BULL : dataTier == "B" ? C_POC : C_BEAR
 
@@ -105,7 +105,11 @@ if i_showDash and barstate.islast
 
     table.cell(dash, 0, 0, "  ORDER FLOW SCALPER", text_color = C_TXT, text_size = size.normal,
          text_halign = text.align_left, bgcolor = C_BG)
-    table.cell(dash, 1, 0, str.tostring(printCount) + " prints  ", text_color = C_MUTE,
+    // Rows on the native path, intrabar prints on the reconstructed one — the
+    // number means something different in each case and mislabelling it would
+    // hide exactly the thing worth watching: how much detail the ladder has.
+    table.cell(dash, 1, 0, str.tostring(printCount) + (nativeRows ? " rows  " : " prints  "),
+         text_color = C_MUTE,
          text_size = size.small, text_halign = text.align_right, bgcolor = C_BG)
 
     dashRow(dash, 1, "Data",     tierTxt, tierCol)

@@ -41,6 +41,33 @@ CORE = "core.pine"
 # library's script page currently shows.
 DEFAULT_TA_VERSION = 12
 
+# The native footprint row API (footprint.rows() and the volume_row accessors)
+# is the best data this script can reach, but it is a recent Pine addition and
+# a single wrong method name fails the whole compile rather than degrading. The
+# block is fenced so `--no-native-rows` strips it and falls back to the
+# reconstruction path, which needs no footprint API at all. That turns "the
+# script will not compile" into a one-command recovery instead of a rewrite.
+NATIVE_ROWS_BEGIN = "// >>> NATIVE_ROWS_BEGIN"
+NATIVE_ROWS_END = "// <<< NATIVE_ROWS_END"
+
+
+def strip_native_rows(text: str) -> str:
+    """Remove the native footprint row block, leaving the reconstruction path."""
+    out = []
+    skipping = False
+    for line in text.split("\n"):
+        if line.strip().startswith(NATIVE_ROWS_BEGIN):
+            skipping = True
+            out.append("// Native footprint rows omitted from this build "
+                       "(built with --no-native-rows).")
+            continue
+        if line.strip().startswith(NATIVE_ROWS_END):
+            skipping = False
+            continue
+        if not skipping:
+            out.append(line)
+    return "\n".join(out)
+
 # A Pine function definition, single- or multi-line body: `name(args) =>`.
 FUNC_DEF = re.compile(r"^(\s*)[A-Za-z_]\w*\s*\([^)]*\)\s*=>")
 DECLARATION = re.compile(r"^\s*(indicator|strategy|library)\s*\(")
@@ -75,7 +102,7 @@ def lint(name: str, text: str) -> list[str]:
     return problems
 
 
-def build(ta_version: int = DEFAULT_TA_VERSION) -> int:
+def build(ta_version: int = DEFAULT_TA_VERSION, native_rows: bool = True) -> int:
     core = (SRC / CORE).read_text()
     DIST.mkdir(parents=True, exist_ok=True)
 
@@ -85,6 +112,8 @@ def build(ta_version: int = DEFAULT_TA_VERSION) -> int:
         tail = (SRC / tail_name).read_text()
         text = head.rstrip("\n") + "\n" + core.rstrip("\n") + "\n" + tail.rstrip("\n") + "\n"
         text = text.replace("{{TA_VERSION}}", str(ta_version))
+        if not native_rows:
+            text = strip_native_rows(text)
 
         problems = lint(out_name, text)
         for p in problems:
@@ -109,8 +138,15 @@ def main() -> int:
         default=DEFAULT_TA_VERSION,
         help="Version of the TradingView/ta library to import (default: %(default)s).",
     )
+    parser.add_argument(
+        "--no-native-rows",
+        action="store_true",
+        help="Strip the native footprint row block and use only the tick-rule "
+             "reconstruction. Use this if the editor rejects footprint.rows() or "
+             "any volume_row accessor.",
+    )
     args = parser.parse_args()
-    return build(args.ta_version)
+    return build(args.ta_version, native_rows=not args.no_native_rows)
 
 
 if __name__ == "__main__":

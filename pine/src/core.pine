@@ -40,12 +40,20 @@ i_ltfRes = input.string("1S", "Intrabar resolution", options = ["1S", "5S", "10S
                "classified by the tick rule. 1S needs a paid plan and gives the finest " +
                "footprint; drop to 1 only if your plan cannot serve seconds data.")
 
-i_rows = input.int(12, "Footprint rows per bar", minval = 6, maxval = 80, group = GRP_DATA,
-     tooltip = "Price slices each chart bar is divided into for imbalance detection. " +
-               "Divide your typical intrabar print count by this: fewer than about 5 prints " +
-               "per row and diagonal imbalance is measuring noise. A 1m crypto bar yields " +
-               "roughly 60 prints at 1S, so 12 rows is about right; raise it on a 5m or 15m " +
-               "chart, where each bar carries several hundred.")
+i_ticksPerRow = input.int(4, "Native footprint row size (ticks)", minval = 1, maxval = 200,
+     group = GRP_DATA,
+     tooltip = "Row height for request.footprint(), in symbol ticks. This is the resolution " +
+               "of the real price ladder, so it is the single most important data setting. " +
+               "On BTC perps a tick is 0.1, so 4 gives 0.40 rows — fine detail on a bar that " +
+               "ranges 50. Too small and every row holds one trade; too large and imbalances " +
+               "average away. Only used on the native path.")
+
+i_rows = input.int(12, "Reconstructed rows per bar", minval = 6, maxval = 80, group = GRP_DATA,
+     tooltip = "Price slices per bar on the RECONSTRUCTED path only — ignored when native " +
+               "footprint rows are available. Divide your typical intrabar print count by " +
+               "this: fewer than about 5 prints per row and diagonal imbalance is measuring " +
+               "noise. A 1m crypto bar yields roughly 60 prints at 1S, so 12 is about right; " +
+               "raise it on 5m or 15m, where each bar carries several hundred.")
 
 i_useNativeFp = input.bool(true, "Use native footprint delta when available", group = GRP_DATA,
      tooltip = "request.footprint() returns TradingView's own exchange-classified delta " +
@@ -211,7 +219,7 @@ i_riskPct = input.float(0.5, "Risk per trade (% of equity)", minval = 0.05, maxv
 
 // Called unconditionally at the top level: request.* must evaluate on every
 // bar, and this returns na rather than erroring when the plan cannot serve it.
-footprint fpNative = request.footprint(i_rows, int(i_vaPct))
+footprint fpNative = request.footprint(i_ticksPerRow, int(i_vaPct))
 
 float fpDeltaNative = na
 if not na(fpNative)
@@ -291,15 +299,71 @@ classifyLadder(array<float> intraO, array<float> intraH, array<float> intraL,
                 prevC := ic
     [rowsBuy, rowsSell, rowsTot, barBuy, barSell]
 
-[rowBuy, rowSell, rowTot, ladderBuy, ladderSell] =
-     classifyLadder(ltfO, ltfH, ltfL, ltfC, ltfV, high, low, i_rows)
+// ── The ladder ─────────────────────────────────────────────────────────────
+//  One price ladder, from the best real source available, in ascending price
+//  order. Everything downstream reads these four arrays and never needs to know
+//  which source filled them.
+//
+//  Native rows are built server-side from actual tick data, so they are both
+//  finer and better classified than anything reconstructable from 1-second
+//  bars. A 1m BTC bar carries roughly 60 one-second prints; the native ladder
+//  at 4 ticks a row resolves the same bar into a hundred-odd price levels with
+//  every trade attributed. That difference is the whole value of a footprint,
+//  and it is why the reconstruction is the fallback rather than the design.
 
-int  printCount = na(ltfC) ? 0 : array.size(ltfC)
-bool hasLadder  = printCount > 0 and (ladderBuy + ladderSell) > 0
+array<float> rowBuy  = array.new<float>()
+array<float> rowSell = array.new<float>()
+array<float> rowTot  = array.new<float>()
+array<float> rowPx   = array.new<float>()
+float ladderBuy  = 0.0
+float ladderSell = 0.0
+bool  nativeRows = false
+
+// >>> NATIVE_ROWS_BEGIN — stripped by build_pine.py --no-native-rows
+if not na(fpNative)
+    array<volume_row> fpRows = fpNative.rows()
+    if array.size(fpRows) > 0
+        nativeRows := true
+        for r in fpRows
+            float bv = r.buy_volume()
+            float sv = r.sell_volume()
+            array.push(rowBuy,  bv)
+            array.push(rowSell, sv)
+            array.push(rowTot,  bv + sv)
+            array.push(rowPx,   (r.up_price() + r.down_price()) / 2.0)
+            ladderBuy  += bv
+            ladderSell += sv
+        // The diagonal imbalance rule below compares a row against the row one
+        // price level beneath it, so the ladder must run low to high. Detected
+        // rather than assumed: getting this backwards silently inverts every
+        // imbalance the script reports.
+        if array.size(rowPx) > 1 and array.get(rowPx, 0) > array.get(rowPx, array.size(rowPx) - 1)
+            array.reverse(rowBuy)
+            array.reverse(rowSell)
+            array.reverse(rowTot)
+            array.reverse(rowPx)
+// <<< NATIVE_ROWS_END
+
+if not nativeRows
+    [rbuy, rsell, rtot, lbuy, lsell] =
+         classifyLadder(ltfO, ltfH, ltfL, ltfC, ltfV, high, low, i_rows)
+    rowBuy  := rbuy
+    rowSell := rsell
+    rowTot  := rtot
+    ladderBuy  := lbuy
+    ladderSell := lsell
+    float rh = (high - low) / i_rows
+    for i = 0 to i_rows - 1
+        array.push(rowPx, low + (i + 0.5) * rh)
+
+int  rowCount   = array.size(rowBuy)
+int  printCount = nativeRows ? rowCount : (na(ltfC) ? 0 : array.size(ltfC))
+bool hasLadder  = rowCount > 0 and (ladderBuy + ladderSell) > 0
 
 // Data provenance, carried all the way into the alert payload so the bot can
-// refuse anything it does not trust.
-string dataTier = hasLadder and hasNativeFp ? "A" : hasLadder ? "B" : "NONE"
+// refuse anything it does not trust. Tier A now means the ladder itself is
+// native, not merely the bar delta.
+string dataTier = hasLadder and nativeRows ? "A" : hasLadder ? "B" : "NONE"
 bool   hasFlow  = dataTier != "NONE"
 
 float ladderDelta = ladderBuy - ladderSell
@@ -386,12 +450,11 @@ if barstate.isconfirmed and hasFlow and not na(bucketSize) and bucketSize > 0
                 array.set(vapVol, i, array.get(vapVol, i) / vapScale)
         vapScale := 1.0
 
-    float rowH = (high - low) / i_rows
-    if rowH > 0
-        for i = 0 to i_rows - 1
+    if rowCount > 0
+        for i = 0 to rowCount - 1
             float rv = array.get(rowTot, i)
             if rv > 0
-                float rowMid = low + (i + 0.5) * rowH
+                float rowMid = array.get(rowPx, i)
                 int   bid    = int(math.floor(rowMid / bucketSize))
                 int   pos    = array.indexof(vapId, bid)
                 if pos == -1
@@ -494,17 +557,17 @@ bool armFade  = regime == "balance"
 //  sell[i-1]. Consecutive rows failing that test in the same direction is
 //  stacked imbalance: aggression that ran out of liquidity, not absorption.
 
-array<int> imbFlags = array.new<int>(i_rows, 0)
+array<int> imbFlags = array.new<int>(math.max(rowCount, 1), 0)
 int buyImbCount  = 0
 int sellImbCount = 0
 
 if hasLadder
-    for i = 0 to i_rows - 1
+    for i = 0 to rowCount - 1
         float bv = array.get(rowBuy,  i)
         float sv = array.get(rowSell, i)
         if bv + sv > 0
             float sBelow = i > 0 ? array.get(rowSell, i - 1) : 0.0
-            float bAbove = i < i_rows - 1 ? array.get(rowBuy, i + 1) : 0.0
+            float bAbove = i < rowCount - 1 ? array.get(rowBuy, i + 1) : 0.0
             bool isBuyImb  = sBelow > 0 ? bv >= i_imbRatio * sBelow : bv > 0 and sv == 0
             bool isSellImb = bAbove > 0 ? sv >= i_imbRatio * bAbove : sv > 0 and bv == 0
             if isBuyImb and (not isSellImb or bv >= sv)
@@ -521,12 +584,11 @@ float stackTop   = na
 float stackBot   = na
 int   stackLen   = 0
 
-if hasLadder and (high - low) > 0
-    float rowH   = (high - low) / i_rows
+if hasLadder and rowCount > 0
     int   runSig = 0
     int   runLen = 0
     int   runAt  = 0
-    for i = 0 to i_rows - 1
+    for i = 0 to rowCount - 1
         int f = array.get(imbFlags, i)
         if f == runSig and f != 0
             runLen += 1
@@ -534,8 +596,8 @@ if hasLadder and (high - low) > 0
             if runSig != 0 and runLen >= i_stackMin and runLen > stackLen
                 stackFound := true
                 stackIsBuy := runSig == 1
-                stackBot   := low + runAt * rowH
-                stackTop   := low + (runAt + runLen) * rowH
+                stackBot   := array.get(rowPx, runAt)
+                stackTop   := array.get(rowPx, math.min(runAt + runLen - 1, rowCount - 1))
                 stackLen   := runLen
             runSig := f
             runLen := f == 0 ? 0 : 1
@@ -543,8 +605,8 @@ if hasLadder and (high - low) > 0
     if runSig != 0 and runLen >= i_stackMin and runLen > stackLen
         stackFound := true
         stackIsBuy := runSig == 1
-        stackBot   := low + runAt * rowH
-        stackTop   := low + (runAt + runLen) * rowH
+        stackBot   := array.get(rowPx, runAt)
+        stackTop   := array.get(rowPx, math.min(runAt + runLen - 1, rowCount - 1))
         stackLen   := runLen
 
 // ───────────────────────────────────────────────────────────────────────────
