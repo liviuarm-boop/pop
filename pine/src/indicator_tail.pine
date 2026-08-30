@@ -96,9 +96,14 @@ var table dash = table.new(dashPosition(i_dashPos), 2, 9,
      frame_color = color.new(C_MUTE, 50), frame_width = 1)
 
 if i_showDash and barstate.islast
-    string tierTxt = dataTier == "A" ? "A · native footprint rows"
-         : dataTier == "B" ? "B · tick-rule intrabar" : "NO ORDER FLOW DATA"
-    color  tierCol = dataTier == "A" ? C_BULL : dataTier == "B" ? C_POC : C_BEAR
+    // Row count alone is ambiguous; row count next to the share of the bar those
+    // rows span is not. A real ladder is many rows covering the bar. Two rows
+    // covering the whole bar is an aggregate wearing a ladder's name.
+    string tierTxt = dataTier == "NONE" ? "NO ORDER FLOW DATA"
+         : (dataTier == "A" ? "A · native" : "B · tick-rule") +
+           " · " + str.tostring(rowCount) + " rows span " + str.tostring(spanPct, "#") + "%"
+    color  tierCol = dataTier == "NONE" or not ladderUsable ? C_BEAR
+         : dataTier == "A" ? C_BULL : C_POC
 
     color regimeCol = regime == "trend_up" ? C_BULL : regime == "trend_down" ? C_BEAR
          : regime == "balance" ? C_POC : C_MUTE

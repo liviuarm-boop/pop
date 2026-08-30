@@ -81,6 +81,14 @@ i_ticksPerRow = input.int(4, "Native footprint row size (ticks)", minval = 1, ma
                "ranges 50. Too small and every row holds one trade; too large and imbalances " +
                "average away. Only used on the native path.")
 
+i_minRows = input.int(8, "Minimum usable ladder rows", minval = 2, maxval = 40, group = GRP_DATA,
+     tooltip = "Row-level order flow needs rows. Diagonal imbalance compares a row against " +
+               "the one beneath it and stacked imbalance needs a run of them, so a ladder " +
+               "of two or three cannot express either — but the triggers that do not read " +
+               "the ladder will happily keep firing against it, producing a chart full of " +
+               "signals with nothing behind them. Below this count the bar is marked " +
+               "unusable and nothing fires, which is the honest outcome.")
+
 i_rows = input.int(12, "Reconstructed rows per bar", minval = 6, maxval = 80, group = GRP_DATA,
      tooltip = "Price slices per bar on the RECONSTRUCTED path only — ignored when native " +
                "footprint rows are available. Divide your typical intrabar print count by " +
@@ -418,6 +426,19 @@ float barDelta    = ladderDelta
 float barVolume   = hasLadder ? ladderBuy + ladderSell : nz(volume)
 float deltaPct    = barVolume > 0 ? math.max(-1.0, math.min(1.0, barDelta / barVolume)) : 0.0
 
+// How much of the bar the ladder actually spans. This is the number that says
+// what request.footprint() is really returning: a genuine price ladder covers
+// the bar in many narrow rows, so a two-row ladder spanning the whole range is
+// not a ladder at all — it is an aggregate, and no amount of tuning downstream
+// will make row-level analysis work on it.
+float ladderSpan = rowCount > 1
+     ? array.get(rowPx, rowCount - 1) - array.get(rowPx, 0) : 0.0
+float barRange   = high - low
+float spanPct    = barRange > 0 ? ladderSpan / barRange * 100.0 : 0.0
+
+// A ladder too coarse to express an imbalance must not be allowed to signal.
+bool ladderUsable = rowCount >= i_minRows
+
 // With the ladder as the single source, the footprint's own bar delta becomes a
 // free completeness check: if the rows summed to something materially different
 // from what the footprint says the bar did, the ladder is missing rows and every
@@ -452,7 +473,7 @@ if useCmp
     float refMag = math.max(math.max(math.abs(barDelta), math.abs(taDelta)), avgVol * 0.05)
     deltaGap := refMag > 0 ? math.abs(barDelta - taDelta) / refMag : 0.0
 
-bool deltaReliable = (not useCmp or deltaGap <= i_deltaTol) and ladderComplete
+bool deltaReliable = (not useCmp or deltaGap <= i_deltaTol) and ladderComplete and ladderUsable
 
 // ── Derived flow metrics ───────────────────────────────────────────────────
 var float cvd = 0.0
@@ -959,6 +980,8 @@ bool shortSignal = signalFires and not isLong
 // quiet chart is explainable rather than mysterious.
 string blockedBy = not rawSignal ? "no setup" :
      not gateData     ? (not hasFlow ? "no order flow data"
+          : not ladderUsable ? "ladder too coarse (" + str.tostring(rowCount) +
+               " rows, need " + str.tostring(i_minRows) + ")"
           : not ladderComplete ? "ladder incomplete (rows miss " +
                str.tostring(fpGap * 100, "#") + "% of bar)"
           : "delta sources disagree") :
