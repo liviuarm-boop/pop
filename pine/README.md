@@ -134,6 +134,69 @@ Worth doing once, before you trust it with money:
 If it is not, something in your configuration is evaluating intrabar, and no
 result from the strategy twin means anything until it is fixed.
 
+## Reading the dashboard
+
+Top to bottom, what each row means and what healthy looks like.
+
+| Row | Healthy | What it is telling you |
+|---|---|---|
+| header count | dozens to hundreds of `rows` | Ladder resolution on this bar. Two or three rows means the ladder is starved and every imbalance below it is noise. |
+| **Data** | `A · native footprint rows` | Provenance. `B` is the reconstruction — real, coarser. `NO ORDER FLOW DATA` disarms everything. |
+| **Agreement** | `ok · gap` under ~0.2 | How far apart two independent delta measurements are. Persistent `DISAGREE` means the sample is too thin to classify, and those bars cannot signal. |
+| **Regime** | `trend_up`, `trend_down`, `balance` | Which family is armed. `dead` means the market cannot pay for a round trip — correct in chop, suspicious at a high `vol pct`. |
+| **Delta** | swings both ways | Share of this bar's volume that was buyer-initiated, and its z-score. Pinned at ±99% every bar means classification has failed. |
+| **Imbalance** | a handful, both sides over time | Diagonally imbalanced rows this bar. Can never exceed the header row count. All on one side for hours is a red flag. |
+| **Levels** | 5–25 | Size of the live level book. Zero means nothing has been found worth trading against; at the cap, levels are being pruned by strength. |
+| **Cost floor** | left number above right | Reachable move vs. required edge, in bps. This is the gate that silences the script in dead markets. |
+| **Status** | a reason, or a firing signal | Either the setup, or which gate rejected the last candidate. |
+
+`Status` is the one to read when nothing is happening. `no setup` means no trigger
+matched. `score 0.41 < 0.55` means one did and it was too weak. `R:R 1.2 < 1.5`
+means the nearest opposing level was too close to justify the stop. Each is a
+different problem with a different fix.
+
+## Reading the chart
+
+- **Yellow step line** — POC of the rolling volume profile. Where trade is
+  concentrating now.
+- **Grey line with two coloured bands** — VWAP and its ±σ envelope. The regime
+  gate reads price's distance from it in standard deviations.
+- **Dotted horizontal lines with labels** (`stack_buy`, `stack_sell`,
+  `absorb_bull`, `sweep_high`, …) — the level book. Opacity carries strength, so
+  a faint line is one the script barely rates. They retire when price closes
+  decisively through them or when decay drops them below the floor.
+- **Triangles** — fired signals, below the bar for long, above for short.
+- **Bar tint** — delta strength. Grey means the bar could not be measured, which
+  is information: no signal can fire there.
+
+## Knowing it actually works
+
+Four checks, in the order worth doing them.
+
+**1. Row count is sane.** Watch the header count through a full bar. It should
+climb as the bar fills and land in the dozens or hundreds on a 1m crypto bar. If
+it sits at two or three, the ladder is not resolving and every imbalance reading
+is meaningless — raise the chart timeframe or lower *Native footprint row size*.
+Cross-check: the count can never be smaller than the imbalance count.
+
+**2. It does not repaint.** Note every triangle on the last 50 bars. Run bar
+replay across the same range. The set must be identical. If it is not, something
+is evaluating intrabar and no other result means anything until it is fixed.
+
+**3. Delta agrees with the candles.** Pick a violent green bar and check that
+`Delta` is strongly positive on it, and a violent red one for the reverse. This
+sounds trivial; it is the check that catches a reversed ladder, which would
+invert every imbalance in the script while still looking plausible.
+
+**4. Levels land where price reacts.** Scroll back and look at where the level
+lines sit relative to what price did next. They should cluster at turns and
+consolidation edges. Levels scattered through the middle of trends mean the
+strength scoring is not discriminating.
+
+Passing all four says the plumbing is sound. It says nothing about whether the
+signals make money — that needs the strategy twin and, honestly, more history
+than TradingView will give you at this resolution.
+
 ## What this is not
 
 - **It is not level 2.** TradingView serves classified trade data, not resting
