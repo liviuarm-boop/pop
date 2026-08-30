@@ -24,6 +24,7 @@
 //@version=6
 strategy("Order Flow Scalper Strategy", "OF Scalper ST", overlay = true,
      max_boxes_count = 500, max_labels_count = 500, max_lines_count = 500,
+     max_bars_back = 1000,
      initial_capital = 1000,
      commission_type = strategy.commission.percent, commission_value = 0.045,
      slippage = 2,

@@ -65,6 +65,14 @@ python scripts/build_pine.py --ta-version <number shown on the library's script 
 call still compiles and returns `na`; the script detects that and runs on Tier B.
 You lose the native delta, not the indicator.
 
+**3. Ticks-based timeframes need an Expert-tier plan.** Setting *Cross-check
+resolution* to `1T` on a lesser plan compiles fine and then fails at runtime with
+`This script uses ticks-based timeframes, which are only available to users with
+Expert and higher-tier plans`. Tick data is the strongest classification Pine can
+reach — the library compares trade price against bid and ask — so it is offered,
+but the default is `1S`, which works on any paid plan. This one only bites if you
+change the setting.
+
 If the footprint call itself is rejected by your editor, the first argument is
 row count and the second is value-area percent — check them against the
 signature your editor's autocomplete shows, since this is a recent addition to

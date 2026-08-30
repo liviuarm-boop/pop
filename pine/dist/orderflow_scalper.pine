@@ -24,7 +24,8 @@
 
 //@version=6
 indicator("Order Flow Scalper", "OF Scalper", overlay = true,
-     max_boxes_count = 500, max_labels_count = 500, max_lines_count = 500)
+     max_boxes_count = 500, max_labels_count = 500, max_lines_count = 500,
+     max_bars_back = 1000)
 
 import TradingView/ta/12 as tvta
 // ═══════════════════════════════════════════════════════════════════════════
@@ -80,9 +81,18 @@ i_useNativeFp = input.bool(true, "Use native footprint delta when available", gr
                "authoritative bar delta, and the tick-rule value becomes a cross-check.")
 
 i_useTaLib = input.bool(true, "Cross-check delta against TradingView ta library", group = GRP_DATA,
-     tooltip = "Independent second opinion from ta.requestUpAndDownVolume on 1-tick data, " +
-               "which compares trade price against bid/ask. When two real sources disagree " +
-               "beyond the tolerance below, the bar is marked unreliable and cannot signal.")
+     tooltip = "Independent second opinion from ta.requestUpAndDownVolume, sampled at the " +
+               "resolution set below. When two real sources disagree beyond the tolerance, " +
+               "the bar is marked unreliable and cannot signal. Turn this off if your plan " +
+               "cannot serve the cross-check resolution at all.")
+
+i_cmpRes = input.string("1S", "Cross-check resolution", options = ["1S", "5S", "10S", "1", "1T"],
+     group = GRP_DATA,
+     tooltip = "Resolution the TradingView ta library samples for the independent delta " +
+               "measurement. '1T' (tick) is the best of these — it compares trade price " +
+               "against bid and ask — but ticks-based timeframes require an Expert-tier " +
+               "plan and the script will fail at runtime without one. Seconds work on any " +
+               "paid plan and still give a genuinely independent classifier.")
 
 i_deltaTol = input.float(0.35, "Delta disagreement tolerance", minval = 0.05, maxval = 1.0, step = 0.05,
      group = GRP_DATA,
@@ -317,13 +327,18 @@ float barVolume   = hasLadder ? ladderBuy + ladderSell : nz(volume)
 float deltaPct    = barVolume > 0 ? barDelta / barVolume : 0.0
 
 // ── Independent cross-check ────────────────────────────────────────────────
-//  A third real measurement, from the TradingView ta library on 1-tick data,
-//  which compares trade price against bid and ask where the feed provides it.
-//  Its job is not to be the answer — it is to catch bars where the intrabar
-//  sample was too thin for any classification to be trustworthy. Two honest
-//  measurements of the same bar disagreeing is itself the signal: do not trade
-//  this bar.
-[taUp, taDown, taDelta] = tvta.requestUpAndDownVolume("1T")
+//  A third real measurement, from the TradingView ta library. Its job is not to
+//  be the answer — it is to catch bars where the intrabar sample was too thin
+//  for any classification to be trustworthy. Two honest measurements of the
+//  same bar disagreeing is itself the signal: do not trade this bar.
+//
+//  On tick data the library compares trade price against bid and ask, which is
+//  the strongest classification available anywhere in Pine. Ticks-based
+//  timeframes need an Expert-tier plan, so the default is seconds: the library
+//  then classifies by its own rule over the same prints this script's tick rule
+//  walks, which is a weaker independence than tick data would give but still a
+//  different classifier reaching its own answer.
+[taUp, taDown, taDelta] = tvta.requestUpAndDownVolume(i_cmpRes)
 
 float avgVol = nz(ta.sma(volume, 20), volume)
 bool  useCmp = i_useTaLib and not na(taDelta) and hasFlow
@@ -339,6 +354,13 @@ bool deltaReliable = not useCmp or deltaGap <= i_deltaTol
 var float cvd = 0.0
 if hasFlow
     cvd += barDelta
+
+// cvd is a var series that is only assigned on bars carrying real flow, and it
+// is read at historical offsets below (divergence needs its value at the pivot).
+// Pine cannot infer a referencing length for a conditionally-assigned var, so
+// the buffer is declared explicitly here as well as on the script declaration --
+// without it the script compiles and then dies at runtime on the first read.
+max_bars_back(cvd, 300)
 
 float atr        = ta.atr(i_atrLen)
 float volSd      = ta.stdev(volume, 50)
