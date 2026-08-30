@@ -70,10 +70,12 @@ i_ltfRes = input.string("1S", "Intrabar resolution", options = ["1S", "5S", "10S
                "classified by the tick rule. 1S needs a paid plan and gives the finest " +
                "footprint; drop to 1 only if your plan cannot serve seconds data.")
 
-i_rows = input.int(24, "Footprint rows per bar", minval = 6, maxval = 80, group = GRP_DATA,
+i_rows = input.int(12, "Footprint rows per bar", minval = 6, maxval = 80, group = GRP_DATA,
      tooltip = "Price slices each chart bar is divided into for imbalance detection. " +
-               "More rows resolve finer imbalances but need more intrabar prints per row " +
-               "to stay statistically meaningful. 24 suits 1m crypto perps.")
+               "Divide your typical intrabar print count by this: fewer than about 5 prints " +
+               "per row and diagonal imbalance is measuring noise. A 1m crypto bar yields " +
+               "roughly 60 prints at 1S, so 12 rows is about right; raise it on a 5m or 15m " +
+               "chart, where each bar carries several hundred.")
 
 i_useNativeFp = input.bool(true, "Use native footprint delta when available", group = GRP_DATA,
      tooltip = "request.footprint() returns TradingView's own exchange-classified delta " +
@@ -116,6 +118,15 @@ i_deadPct = input.float(25.0, "Dead-regime volatility percentile", minval = 0.0,
      tooltip = "Below this ATR percentile the market is too quiet to pay for a round trip. " +
                "Nothing fires. This gate does not exist in any published order flow script " +
                "and is the main reason they bleed in chop.")
+
+i_targetAtr = input.float(4.0, "Reachable move (xATR)", minval = 1.0, maxval = 12.0, step = 0.5,
+     group = GRP_REGIME,
+     tooltip = "How far a scalp can plausibly travel, in ATR multiples, over the time it is " +
+               "held. This is the quantity compared against the cost floor to decide whether " +
+               "the market is worth trading at all. One bar of ATR is the wrong comparison: " +
+               "a target sits at the next structural level, several bars of range away, not " +
+               "one. Keep this generous — it is a coarse regime pre-filter, and the exact " +
+               "per-signal cost gate on the real target distance runs separately.")
 
 i_trendMult = input.float(0.6, "Trend qualification (VWAP σ)", minval = 0.1, step = 0.1, group = GRP_REGIME,
      tooltip = "Distance from VWAP, in standard deviations, before the market counts as " +
@@ -485,9 +496,15 @@ float vwapDist  = (close - vwapVal) / vwapSigma
 float cvdSlope = cvd - cvd[i_pivotLen]
 
 // The cost floor, expressed as the move the trade must be capable of making.
-float expMoveBps  = close > 0 ? atr / close * 10000.0 : 0.0
+//
+// The comparison is a reachable move against the round trip, NOT one bar's ATR
+// against it. A 1m BTC bar ranges about 7 bps; a scalp on that chart targets the
+// next level, which is several bars of range away. Comparing a single bar to a
+// 22 bps floor declares every liquid market dead — measured on BTCUSDT.P at the
+// 81st volatility percentile, which is emphatically not a dead market.
+float expMoveBps   = close > 0 ? atr * i_targetAtr / close * 10000.0 : 0.0
 float costFloorBps = i_costBps * i_minEdgeMult
-bool  volDead     = volRank < i_deadPct or expMoveBps < costFloorBps
+bool  volDead      = volRank < i_deadPct or expMoveBps < costFloorBps
 
 string regime = volDead ? "dead" :
      vwapDist >=  i_trendMult and cvdSlope > 0 ? "trend_up" :
